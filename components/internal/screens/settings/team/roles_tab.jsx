@@ -204,13 +204,16 @@ function RoleEditor({ role, memberCount, canManage, onSave, onDelete }) {
     setSaving(true);
     // Keep other products' keys on this shared row; replace only Campaign's half.
     const others = role.permissions.filter((p) => !isProductKey(p));
-    await onSave(role, {
+    const saved = await onSave(role, {
       name: name.trim(),
       description: description.trim(),
       color,
       permissions: [...others, ...ALL_PERMISSION_KEYS.filter((k) => keys.has(k))],
     });
     setSaving(false);
+    if (!saved) return;
+    setName(saved.name);
+    setDescription(saved.description);
   };
 
   const shared = sharedWithOtherProducts(role);

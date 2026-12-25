@@ -31,6 +31,7 @@ import { listDeliveries } from "@/lib/supabase/deliveries";
 import { listTrackedEvents } from "@/lib/supabase/tracked_events";
 import { getWorkspaceSettings } from "@/lib/supabase/workspace_settings";
 import { OUTLINE_BUTTON, formatWhen, useAiStatus, useGenerations } from "./ai_shared";
+import { shown } from "@/lib/settings/current_locale";
 
 const DAY = 24 * 60 * 60 * 1000;
 const WINDOW_OPTIONS = [
@@ -146,7 +147,7 @@ function Fixes({ fixes, onFix }) {
 }
 
 function Explanation({ latest, pending, onExplain, ai, canUse }) {
-  const blocked = !canUse ? "Your role can't run the AI assistant." : !ai.configured && !ai.sample ? "AI isn't configured on this deployment (CAMPAIGN_LLM_* env)." : null;
+  const blocked = !canUse ? "Your role can't run the AI assistant." : !ai.configured && !ai.sample ? "AI features aren't switched on for this workspace yet." : null;
   return (
     <SectionCard
       title="AI explanation"
@@ -259,9 +260,9 @@ export function CampaignHealthScreen() {
     const atRisk = health.campaigns.filter((c) => c.label === "At risk").length;
     return [
       { label: "Workspace score", value: scoreText(ws.score), footer: ws.label },
-      { label: "Campaigns scored", value: health.campaigns.length.toLocaleString() },
-      { label: "At risk", value: atRisk.toLocaleString() },
-      { label: "Marketing sends", value: ws.totals.sent.toLocaleString() },
+      { label: "Campaigns scored", value: shown().number(health.campaigns.length) },
+      { label: "At risk", value: shown().number(atRisk) },
+      { label: "Marketing sends", value: shown().number(ws.totals.sent) },
     ];
   }, [health]);
 
@@ -320,7 +321,7 @@ export function CampaignHealthScreen() {
           }
         />
         <SectionCard>
-          <ScoreSummary scope={open} sendsLabel={`${open.totals.sent.toLocaleString()} sends · engagement and conversion compared with your ${windowLabel} average`} />
+          <ScoreSummary scope={open} sendsLabel={`${shown().number(open.totals.sent)} sends · engagement and conversion compared with your ${windowLabel} average`} />
         </SectionCard>
         <SectionCard title="Breakdown">
           <Breakdown components={open.components} />
@@ -383,7 +384,7 @@ export function CampaignHealthScreen() {
       className: "tabular-nums text-muted-foreground",
       render: (c) => (key === "conversion" && c.components.conversion?.tracked === false ? "—" : scoreText(c.components[key]?.score)),
     })),
-    { key: "sends", header: "Sends", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => c.totals.sent.toLocaleString() },
+    { key: "sends", header: "Sends", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => shown().number(c.totals.sent) },
   ];
 
   return (
@@ -393,7 +394,7 @@ export function CampaignHealthScreen() {
 
       <SectionCard title="Workspace health" description={`All marketing sends in the ${windowLabel}, scored against fixed industry bands.`}>
         <div className="space-y-5">
-          <ScoreSummary scope={ws} sendsLabel={`${ws.totals.sent.toLocaleString()} sends · ${ws.totals.delivered.toLocaleString()} delivered`} />
+          <ScoreSummary scope={ws} sendsLabel={`${shown().number(ws.totals.sent)} sends · ${shown().number(ws.totals.delivered)} delivered`} />
           <div className="border-t border-border pt-4">
             <Breakdown components={ws.components} />
           </div>

@@ -76,7 +76,7 @@ export function ColorField({ label, value, onChange, fallback = "#000000", inher
       <div className="flex items-center gap-2">
         <input
           type="color"
-          aria-label={`${label} colour`}
+          aria-label={`${label} color`}
           value={HEX.test(v) ? v : fallback}
           onChange={(e) => onChange(e.target.value)}
           disabled={disabled}
@@ -156,7 +156,7 @@ export function BlockFields({ block, set, groups, projectId, disabled }) {
             <SelectField label="Size" value={p.level || 1} onChange={(v) => set({ level: Number(v) })} options={[{ value: 1, label: "Large" }, { value: 2, label: "Medium" }, { value: 3, label: "Small" }]} disabled={disabled} />
             <AlignField value={p.align} onChange={(v) => set({ align: v })} disabled={disabled} />
           </div>
-          <ColorField label="Text colour" value={p.color} onChange={(v) => set({ color: v })} fallback="#09090b" inheritLabel="Document" disabled={disabled} />
+          <ColorField label="Text color" value={p.color} onChange={(v) => set({ color: v })} fallback="#09090b" inheritLabel="Document" disabled={disabled} />
           <SpacingFields props={p} set={set} disabled={disabled} />
         </div>
       );
@@ -178,14 +178,14 @@ export function BlockFields({ block, set, groups, projectId, disabled }) {
             <AlignField value={p.align} onChange={(v) => set({ align: v })} disabled={disabled} />
             <NumberField label="Font size" value={p.fontSize} onChange={(v) => set({ fontSize: v })} min={12} max={22} suffix="px" disabled={disabled} />
           </div>
-          <ColorField label="Text colour" value={p.color} onChange={(v) => set({ color: v })} fallback="#3f3f46" inheritLabel="Document" disabled={disabled} />
+          <ColorField label="Text color" value={p.color} onChange={(v) => set({ color: v })} fallback="#3f3f46" inheritLabel="Document" disabled={disabled} />
           <SpacingFields props={p} set={set} disabled={disabled} />
         </div>
       );
     case "image":
       return (
         <div className="grid gap-3">
-          <ImageField id={id("src")} label="Image" value={p.src} onChange={(v) => set({ src: v })} onPickAlt={(alt) => !p.alt && set({ alt })} projectId={projectId} disabled={disabled} />
+          <ImageField id={id("src")} label="Image" value={p.src} onChange={(v) => set({ src: v })} onPick={({ src, alt }) => set({ src, ...(alt && !p.alt ? { alt } : {}) })} projectId={projectId} disabled={disabled} />
           <Field label="Alt text" htmlFor={id("alt")} hint="Describes the image for screen readers and when images are blocked.">
             <Input id={id("alt")} value={p.alt || ""} onChange={(e) => set({ alt: e.target.value })} placeholder="e.g. Kestrel Aero on a city street" disabled={disabled} />
           </Field>
@@ -208,8 +208,8 @@ export function BlockFields({ block, set, groups, projectId, disabled }) {
             <AlignField value={p.align} onChange={(v) => set({ align: v })} disabled={disabled} />
             <NumberField label="Corner radius" value={p.radius} onChange={(v) => set({ radius: v })} min={0} max={32} suffix="px" disabled={disabled} />
           </div>
-          <ColorField label="Button colour" value={p.color} onChange={(v) => set({ color: v })} fallback="#18181b" disabled={disabled} />
-          <ColorField label="Label colour" value={p.textColor} onChange={(v) => set({ textColor: v })} fallback="#ffffff" inheritLabel="White" disabled={disabled} />
+          <ColorField label="Button color" value={p.color} onChange={(v) => set({ color: v })} fallback="#18181b" disabled={disabled} />
+          <ColorField label="Label color" value={p.textColor} onChange={(v) => set({ textColor: v })} fallback="#ffffff" inheritLabel="White" disabled={disabled} />
           <SettingsList>
             <SettingRow title="Full width" description="Stretch the button across the email." control={<Switch checked={!!p.fullWidth} onCheckedChange={(v) => set({ fullWidth: v })} disabled={disabled} />} />
           </SettingsList>
@@ -219,7 +219,7 @@ export function BlockFields({ block, set, groups, projectId, disabled }) {
     case "divider":
       return (
         <div className="grid gap-3">
-          <ColorField label="Line colour" value={p.color} onChange={(v) => set({ color: v })} fallback="#e4e4e7" inheritLabel="Default" disabled={disabled} />
+          <ColorField label="Line color" value={p.color} onChange={(v) => set({ color: v })} fallback="#e4e4e7" inheritLabel="Default" disabled={disabled} />
           <div className="grid grid-cols-2 gap-3">
             <NumberField label="Thickness" value={p.thickness} onChange={(v) => set({ thickness: v })} min={1} max={8} suffix="px" disabled={disabled} />
             <NumberField label="Vertical padding" value={p.padding} onChange={(v) => set({ padding: v })} min={0} max={64} suffix="px" disabled={disabled} />
@@ -288,7 +288,7 @@ export function BlockFields({ block, set, groups, projectId, disabled }) {
 
 // "Only show to…" rule over merge fields; fields come from mergeTagGroups() (contact + custom fields).
 export function VisibilityRuleEditor({ rule, onChange, groups, disabled }) {
-  const fields = (groups || []).filter((g) => g.group !== "Links and dates").flatMap((g) => g.fields);
+  const fields = (groups || []).filter((g) => g.group !== "Links and dates" && !g.noRule).flatMap((g) => g.fields);
   const labelFor = (key) => fields.find((f) => f.key === key)?.label || key;
   const enabled = !!rule;
   const current = rule || { field: "first_name", operator: "is_set", value: "" };

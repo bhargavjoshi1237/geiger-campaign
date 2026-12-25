@@ -21,6 +21,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
@@ -32,7 +33,6 @@ import {
   softDeleteDashboard,
   updateDashboard,
 } from "@/lib/supabase/dashboards";
-import { formatDate } from "@/lib/reporting/format";
 import { prepareSources, widgetTitle, WIDGET_TYPES } from "@/lib/reporting/query";
 import { RANGE_OPTIONS, rangeLabel, widestRange } from "@/lib/reporting/ranges";
 import {
@@ -68,6 +68,7 @@ import {
   Toolbar,
 } from "@geiger/ui";
 import { OUTLINE_BUTTON, RangeSelect, ReportFailed, TruncatedNote } from "./report_ui";
+import { useReportFormat } from "./use_report_format";
 import { useReportSources } from "./use_report_sources";
 import { DashboardWidget, WIDGET_GRID, WidgetDialog } from "./widgets";
 
@@ -298,7 +299,7 @@ function DashboardView({ header, layout, viewRange, setViewRange, editable, onAd
   );
 }
 
-function DashboardEditor({ record, ownerLabel, editable, saving, onBack, onSave, onDelete, onSetDefault }) {
+function DashboardEditor({ record, ownerLabel, mine, editable, saving, onBack, onSave, onDelete, onSetDefault }) {
   const { setSection } = useWorkspaceUrl();
   const [draft, setDraft] = useState(() => toDraft(record));
   const [viewRange, setViewRange] = useState(record.range);
@@ -322,11 +323,15 @@ function DashboardEditor({ record, ownerLabel, editable, saving, onBack, onSave,
   const removeWidget = (widget) => setDraft((d) => ({ ...d, layout: d.layout.filter((x) => x.id !== widget.id) }));
   const openWidget = (widget = null) => setWidgetDialog({ open: true, widget });
 
-  const save = () => onSave(record, { ...draft, name: draft.name.trim() || "Untitled dashboard", description: draft.description.trim() });
+  const save = async () => {
+    const saved = await onSave(record, { ...draft, name: draft.name.trim() || "Untitled dashboard", description: draft.description.trim() });
+    if (saved) setDraft(toDraft(saved));
+  };
 
   return (
     <>
       <EditorShell
+        dirty={dirty}
         back={{ label: "Back", onClick: onBack }}
         title={
           <InlineTitleInput
@@ -479,13 +484,16 @@ function DashboardEditor({ record, ownerLabel, editable, saving, onBack, onSave,
                     description={
                       record.isDefault
                         ? "The default dashboard is always shared."
-                        : "Everyone in this project can open it. Private dashboards are visible only to you."
+                        : mine
+                          ? "Everyone in this project can open it. Private dashboards are visible only to you."
+                          : `Everyone in this project can open it. Only its owner, ${ownerLabel}, can make it private.`
                     }
                     control={
                       <Switch
                         checked={draft.shared}
                         onCheckedChange={set("shared")}
-                        disabled={!editable || record.isDefault}
+                        // A private dashboard is readable only by its owner, so the database refuses this from anyone else.
+                        disabled={!editable || record.isDefault || !mine}
                         aria-label="Share with team"
                       />
                     }
@@ -523,6 +531,7 @@ function DashboardEditor({ record, ownerLabel, editable, saving, onBack, onSave,
 
 export function DashboardsScreen() {
   const { projectId } = useProject();
+  const { date, number } = useReportFormat();
   const canEdit = useCan("campaign.report.edit");
   const [state, setState] = useState({ for: null, rows: [], failed: false });
   const [owners, setOwners] = useState(() => new Map());
@@ -569,11 +578,11 @@ export function DashboardsScreen() {
     const shared = dashboards.filter((d) => d.shared).length;
     const widgets = dashboards.reduce((s, d) => s + d.layout.length, 0);
     return [
-      { label: "Dashboards", value: dashboards.length.toLocaleString("en-US") },
-      { label: "Shared with team", value: shared.toLocaleString("en-US") },
-      { label: "Widgets", value: widgets.toLocaleString("en-US") },
+      { label: "Dashboards", value: number(dashboards.length) },
+      { label: "Shared with team", value: number(shared) },
+      { label: "Widgets", value: number(widgets) },
     ];
-  }, [dashboards]);
+  }, [dashboards, number]);
 
   const pager = usePagination(filtered, { resetKey: `${query}|${visibilityFilter}` });
 
@@ -617,6 +626,7 @@ export function DashboardsScreen() {
       setDashboards((p) => p.map((d) => (d.id === record.id ? record : d)));
       toast.error("Couldn't save the dashboard. Your changes are still in the editor.");
     }
+    return saved;
   };
 
   const handleSetDefault = async (record) => {
@@ -633,7 +643,10 @@ export function DashboardsScreen() {
   const handleDelete = async (d) => {
     setDeleteTarget(null);
     setDashboards((p) => p.filter((x) => x.id !== d.id));
-    if (String(d.id) === recordId) closeRecord();
+    if (String(d.id) === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteDashboard(d.id);
     if (ok) toast.success(`Deleted "${d.name}".`);
     else {
@@ -669,6 +682,7 @@ export function DashboardsScreen() {
           key={open.id}
           record={open}
           ownerLabel={ownerLabel(open)}
+          mine={Boolean(userId) && open.createdBy === userId}
           editable={canEdit}
           saving={savingId === open.id}
           onBack={closeRecord}
@@ -705,7 +719,7 @@ export function DashboardsScreen() {
     { key: "range", header: "Date range", className: "whitespace-nowrap text-muted-foreground", render: (d) => rangeLabel(d.range) },
     { key: "visibility", header: "Visibility", render: (d) => <VisibilityBadge shared={d.shared} /> },
     { key: "owner", header: "Owner", className: "text-muted-foreground", render: (d) => ownerLabel(d) },
-    { key: "updated", header: "Updated", className: "whitespace-nowrap text-muted-foreground", render: (d) => formatDate(d.updatedAt) },
+    { key: "updated", header: "Updated", className: "whitespace-nowrap text-muted-foreground", render: (d) => date(d.updatedAt) },
     {
       key: "actions",
       header: "",

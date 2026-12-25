@@ -46,11 +46,15 @@ import {
   StatusPill,
   cn,
 } from "@geiger/ui";
+import { normalizeAttachment } from "@/lib/inbox/attachments";
 import { composerState } from "@/lib/inbox/composer";
+import { otherAuthor } from "@/lib/inbox/senders";
 import { slaState } from "@/lib/inbox/sla";
 import { formatClock, formatDateTime, formatDayLabel, formatRelative } from "@/lib/inbox/format";
 import {
   CONVERSATION_STATUS_MAP,
+  HAS_BOTS,
+  HAS_ROUTING_RULES,
   KIND_LABEL,
   PRIORITY_MAP,
   PRIORITY_OPTIONS,
@@ -62,6 +66,7 @@ import {
 // Thread surfaces: the header with every triage control, the messaging-window strip, the post context
 // for comments and the message list with status ticks, attachments, notes and activity lines.
 
+const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
 const OUTLINE = "border-border bg-transparent text-muted-foreground hover:bg-surface-active hover:text-foreground";
 const MENU = "border-border bg-surface-subtle text-foreground";
 const ITEM = "cursor-pointer text-sm focus:bg-surface-hover focus:text-foreground";
@@ -196,8 +201,8 @@ export function ThreadHeader({ conversation, contact, name, members, me, now, ca
               {me?.id && conversation.assigneeId !== me.id ? (
                 <DropdownMenuItem className={ITEM} onSelect={() => onAction("assign", me.id)}>Assign to me</DropdownMenuItem>
               ) : null}
-              <DropdownMenuItem className={ITEM} onSelect={() => onAction("auto_assign")}>Auto-assign by rules</DropdownMenuItem>
-              <DropdownMenuSeparator />
+              {HAS_ROUTING_RULES ? <DropdownMenuItem className={ITEM} onSelect={() => onAction("auto_assign")}>Auto-assign by rules</DropdownMenuItem> : null}
+              {HAS_ROUTING_RULES || (me?.id && conversation.assigneeId !== me.id) ? <DropdownMenuSeparator /> : null}
               <DropdownMenuLabel className="text-[11px] font-medium uppercase tracking-wider text-text-tertiary">Teammates</DropdownMenuLabel>
               <DropdownMenuRadioGroup value={conversation.assigneeId || ""} onValueChange={(v) => onAction("assign", v || null)}>
                 {members.map((m) => (
@@ -262,7 +267,7 @@ export function ThreadHeader({ conversation, contact, name, members, me, now, ca
             label="More conversation actions"
             items={[
               canReply && conversation.handledBy === "bot" && { label: "Take over from bot", icon: Hand, onSelect: () => onAction("handled_by", "human") },
-              canReply && conversation.handledBy !== "bot" && { label: "Hand back to bot", icon: Bot, onSelect: () => onAction("handled_by", "bot") },
+              HAS_BOTS && canReply && conversation.handledBy !== "bot" && { label: "Hand back to bot", icon: Bot, onSelect: () => onAction("handled_by", "bot") },
               canReply && { label: conversation.unreadCount ? "Mark as read" : "Mark as unread", icon: Eye, onSelect: () => onAction(conversation.unreadCount ? "mark_read" : "mark_unread") },
               conversation.contactId && { label: "Open contact", icon: ExternalLink, onSelect: () => onAction("open_contact") },
             ]}
@@ -357,41 +362,77 @@ function StatusTick({ status }) {
   );
 }
 
-function Attachments({ items }) {
-  if (!items?.length) return null;
-  const images = items.filter((a) => String(a.type || "").startsWith("image/") && a.url);
-  const files = items.filter((a) => !images.includes(a));
+const FILE_ROW = "flex max-w-[260px] items-center gap-2 rounded-md border border-border bg-surface-card px-2.5 py-1.5 text-xs text-foreground";
+
+function FileRow({ file }) {
+  const content = (
+    <>
+      <FileText className="h-3.5 w-3.5 shrink-0 text-text-secondary" aria-hidden="true" />
+      <span className="truncate">{file.name}</span>
+      {file.size ? <span className="shrink-0 text-text-tertiary">{Math.max(1, Math.round(file.size / 1024))} KB</span> : null}
+    </>
+  );
+  if (!file.openable) {
+    return (
+      <span className={FILE_ROW} title="This file was too large to keep, or arrived before files were stored.">
+        {content}
+        <span className="shrink-0 text-text-tertiary">Not saved</span>
+      </span>
+    );
+  }
+  return (
+    <a href={file.href} target="_blank" rel="noreferrer" className={cn(FILE_ROW, "hover:bg-surface-hover")}>
+      {content}
+    </a>
+  );
+}
+
+function ImageAttachment({ file }) {
+  const [broken, setBroken] = useState(false);
+  if (broken) return <FileRow file={file} />;
+  return (
+    <a href={file.href} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-lg border border-border">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={file.href} alt={file.name} onError={() => setBroken(true)} className="max-h-48 max-w-[240px] object-cover" loading="lazy" />
+    </a>
+  );
+}
+
+// Files on a message. Private ones (WhatsApp, Telegram, Twilio, email) open through our own route.
+function Attachments({ message, projectId }) {
+  if (!message.attachments?.length) return null;
+  const files = message.attachments.map((a, i) => {
+    const file = normalizeAttachment(a);
+    return { ...file, key: i, href: file.private ? `${BASE_PATH}/api/projects/${projectId}/inbox/messages/${message.id}/attachments/${i}` : file.url };
+  });
+  const images = files.filter((f) => f.kind === "image" && f.openable);
   return (
     <div className="mt-1.5 space-y-1.5">
       {images.length ? (
         <div className="flex flex-wrap gap-1.5">
-          {images.map((a) => (
-            <a key={a.url} href={a.url} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-lg border border-border">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={a.url} alt={a.name || "Image attachment"} className="max-h-48 max-w-[240px] object-cover" loading="lazy" />
-            </a>
+          {images.map((file) => (
+            <ImageAttachment key={file.key} file={file} />
           ))}
         </div>
       ) : null}
-      {files.map((a, i) => (
-        <a key={a.url || i} href={a.url} target="_blank" rel="noreferrer" className="flex max-w-[260px] items-center gap-2 rounded-md border border-border bg-surface-card px-2.5 py-1.5 text-xs text-foreground hover:bg-surface-hover">
-          <FileText className="h-3.5 w-3.5 shrink-0 text-text-secondary" />
-          <span className="truncate">{a.name || "Attachment"}</span>
-          {a.size ? <span className="shrink-0 text-text-tertiary">{Math.max(1, Math.round(a.size / 1024))} KB</span> : null}
-        </a>
-      ))}
+      {files
+        .filter((f) => !images.includes(f))
+        .map((file) => (
+          <FileRow key={file.key} file={file} />
+        ))}
     </div>
   );
 }
 
-function authorName(m, membersById, contactName) {
+function authorName(m, membersById, contactName, other = null) {
+  if (other) return other.name && other.address && other.name.toLowerCase() !== other.address ? `${other.name} (${other.address})` : other.address || other.name || "Someone else";
   if (m.direction === "inbound") return contactName;
   if (m.senderType === "bot") return "Bot";
   const member = membersById.get(m.senderId);
   return member?.name || m.senderName || "Teammate";
 }
 
-function MessageItem({ m, conversation, contactName, membersById, onRetry, onCommentAction, canReply }) {
+function MessageItem({ m, projectId, conversation, contact, contactName, membersById, onRetry, onCommentAction, canReply }) {
   if (m.direction === "note" && m.senderType === "system") {
     const who = m.senderId ? membersById.get(m.senderId)?.name : null;
     const target = m.assigneeId ? membersById.get(m.assigneeId)?.name : null;
@@ -436,7 +477,7 @@ function MessageItem({ m, conversation, contactName, membersById, onRetry, onCom
         )}
       >
         {m.body ? <p className="whitespace-pre-wrap break-words">{m.body}</p> : null}
-        <Attachments items={m.attachments} />
+        <Attachments message={m} projectId={projectId} />
       </div>
       <span className="flex items-center gap-1.5 px-1 text-[11px] text-text-tertiary">
         {bot ? <Bot className="h-3 w-3" aria-hidden="true" /> : null}
@@ -448,8 +489,11 @@ function MessageItem({ m, conversation, contactName, membersById, onRetry, onCom
         ) : null}
         {m.template ? <span>Template “{m.template.name}” ·</span> : null}
         {m.tag ? <span>HUMAN_AGENT ·</span> : null}
-        {authorName(m, membersById, contactName)} · {formatClock(m.sentAt)}
+        {authorName(m, membersById, contactName, otherAuthor(m, { conversation, contact }))} · {formatClock(m.sentAt)}
+        {m.sentTo && m.sentTo !== contact?.email?.toLowerCase() ? <span>· To {m.sentTo}</span> : null}
         {outbound ? <StatusTick status={m.status} /> : null}
+        {m.emailedTo ? <span>· Also emailed to {m.emailedTo}</span> : null}
+        {m.emailError ? <span className="text-red-600 dark:text-red-400" title={m.emailError}>· In the chat, but the email wasn&apos;t sent</span> : null}
         {m.hidden ? <span className="inline-flex items-center gap-1"><EyeOff className="h-3 w-3" /> Hidden</span> : null}
         {m.deletedAt ? <span className="text-red-600 dark:text-red-400">Deleted</span> : null}
         {isComment && !outbound && m.externalId && canReply && !m.deletedAt ? (
@@ -463,10 +507,11 @@ function MessageItem({ m, conversation, contactName, membersById, onRetry, onCom
           </span>
         ) : null}
       </span>
+      {m.fileError && outbound ? <span className="px-1 text-[11px] text-red-600 dark:text-red-400">{m.fileError}</span> : null}
       {m.status === "failed" && outbound ? (
         <span className="flex items-center gap-2 px-1 text-[11px] text-red-600 dark:text-red-400">
           {m.error || "This message wasn't sent."}
-          {canReply && !m.template ? (
+          {canReply && (!m.template || m.template.variables) ? (
             <button type="button" onClick={() => onRetry(m)} className="font-medium underline-offset-2 hover:underline">
               Retry
             </button>
@@ -478,7 +523,7 @@ function MessageItem({ m, conversation, contactName, membersById, onRetry, onCom
 }
 
 // Day-grouped message list that keeps itself scrolled to the newest message.
-export function MessageList({ messages, loading, conversation, contactName, membersById, now, canReply, onRetry, onCommentAction }) {
+export function MessageList({ projectId, messages, loading, conversation, contact, contactName, membersById, now, canReply, onRetry, onCommentAction }) {
   const endRef = useRef(null);
   const count = messages.length;
   useEffect(() => {
@@ -506,7 +551,9 @@ export function MessageList({ messages, loading, conversation, contactName, memb
           ) : null}
           <MessageItem
             m={m}
+            projectId={projectId}
             conversation={conversation}
+            contact={contact}
             contactName={contactName}
             membersById={membersById}
             canReply={canReply}

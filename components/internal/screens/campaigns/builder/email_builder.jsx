@@ -306,7 +306,7 @@ export function EmailBuilder({ projectId, doc, onChange, subject = "", preheader
   const preview = useMemo(
     () =>
       mode === "preview"
-        ? renderEmailDocument(doc, { brand, mergeData, preheader, subject, placeholders: true, showAllBlocks: !applyRules })
+        ? renderEmailDocument(doc, { brand, mergeData, preheader, subject, showAllBlocks: !applyRules })
         : null,
     [mode, doc, brand, mergeData, preheader, subject, applyRules],
   );

@@ -30,7 +30,7 @@ export async function GET(request, { params }) {
   if (item.rights_status !== "requested") return notFoundPage("This request is no longer open.");
 
   const what = escapeHtml(item.title || `your ${item.kind || "content"}`);
-  const source = item.source_url ? ` (<a href="${escapeHtml(item.source_url)}" rel="noopener noreferrer" target="_blank">view</a>)` : "";
+  const source = /^https?:\/\//i.test(item.source_url || "") ? ` (<a href="${escapeHtml(item.source_url)}" rel="noopener noreferrer" target="_blank">view</a>)` : "";
   return publicPage({
     title: "Content usage request",
     body: `<h1>Can ${brand} use your content?</h1>

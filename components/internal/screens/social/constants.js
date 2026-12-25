@@ -1,4 +1,6 @@
 // Social area lookups and formatters (config only — rows come from the data layer).
+import { shown } from "@/lib/settings/current_locale";
+import * as zoned from "@/lib/workspace/zoned_days";
 
 export const POST_STATUS_MAP = {
   draft: { label: "Draft", variant: "neutral" },
@@ -100,14 +102,14 @@ export function formatDateTime(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return shown().date(d, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 export function formatDate(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return shown().date(d);
 }
 
 export function formatRelative(iso, now = Date.now()) {
@@ -132,34 +134,22 @@ export function formatRelative(iso, now = Date.now()) {
 
 export function formatNumber(n) {
   if (n == null || Number.isNaN(Number(n))) return "—";
-  return Number(n).toLocaleString("en-US");
+  return shown().number(Number(n));
 }
 
 export function compactNumber(n) {
   if (n == null || Number.isNaN(Number(n))) return "—";
-  return Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(Number(n));
+  return shown().compact(n);
 }
 
 export function formatPercent(ratio, digits = 1) {
   if (ratio == null || !Number.isFinite(ratio)) return "—";
-  return `${(ratio * 100).toFixed(digits)}%`;
+  return shown().percent(ratio * 100, digits);
 }
 
-const pad = (n) => String(n).padStart(2, "0");
-
-// ISO <-> the value of an <input type="datetime-local"> in the viewer's timezone.
-export function toLocalInput(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-export function fromLocalInput(value) {
-  if (!value) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
+// ISO <-> the value of a date and time field, in the workspace's time zone.
+export const toLocalInput = (iso) => zoned.toLocalInput(iso, shown().timezone);
+export const fromLocalInput = (value) => zoned.fromLocalInput(value, shown().timezone);
 
 export function excerpt(text, length = 90) {
   const t = String(text || "").replace(/\s+/g, " ").trim();

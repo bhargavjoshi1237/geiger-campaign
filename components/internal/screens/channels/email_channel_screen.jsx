@@ -2,15 +2,18 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Mail, Star, Pencil, Send, Trash2, FileText, ShieldCheck, Loader2, RefreshCw, ArrowUpRight } from "lucide-react";
+import { Plus, Mail, Star, Pencil, Send, Trash2, FileText, Loader2, RefreshCw, ArrowUpRight } from "lucide-react";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useCan } from "@/context/rbac-context";
 import { apiPost } from "@/lib/api/client";
 import { getUser } from "@/lib/supabase/user";
+import { getBrandKit } from "@/lib/supabase/brand_kits";
+import { getWorkspaceSettings } from "@/lib/supabase/workspace_settings";
 import { listDeliveries } from "@/lib/supabase/deliveries";
 import { mergeConnectionMeta, normalizeConnection } from "@/lib/supabase/channel_connections";
 import { channelSettings } from "@/lib/channels/policy";
@@ -53,23 +56,24 @@ import {
   RecentDeliveries,
   SaveChangesButton,
   SectionLoading,
-  deliveryStats,
   formatDate,
   formatRelative,
+  loadDeliveryCounts,
   useChannelConnection,
   useChannelStatus,
   useNow,
   useSettingsDraft,
 } from "./channels_kit";
+import { useChannelFormat } from "./use_channel_format";
 
-// Email channel: delivery always leaves through Geiger Dash's API, so this screen owns the sender
-// identities (from name/address), the default sender and delivery rules. A sender counts as verified
-// once a test send from it was accepted — Dash rejects addresses on domains it can't send for.
+// Email channel: every email leaves from one shared Geiger address, so a sender here is the name people see and
+// the address their replies go to (stored as `email`). This screen owns those, the default one and the
+// delivery rules.
 
 const SENDER_STATUS_MAP = {
-  verified: { label: "Verified", variant: "success" },
-  failed: { label: "Rejected", variant: "danger" },
-  untested: { label: "Untested", variant: "neutral" },
+  tested: { label: "Test sent", variant: "success" },
+  failed: { label: "Test failed", variant: "danger" },
+  untested: { label: "Not tested", variant: "neutral" },
 };
 
 const SENDER_FILTER_OPTIONS = [
@@ -78,29 +82,29 @@ const SENDER_FILTER_OPTIONS = [
 ];
 
 const SENDER_NAV = [
-  { key: "identity", label: "Identity", icon: FileText, desc: "The name and address recipients see." },
-  { key: "verification", label: "Verification", icon: ShieldCheck, desc: "Send a test to prove the address can send." },
+  { key: "identity", label: "Name and replies", icon: FileText, desc: "What people see, and where their answers go." },
+  { key: "test", label: "Test and default", icon: Send, desc: "See how it looks in an inbox, and choose the default sender." },
 ];
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const EMPTY_FORM = { fromName: "", email: "" };
-const domainOf = (email) => String(email || "").split("@")[1] || "";
 
-function AddSenderDialog({ open, onOpenChange, onCreate, existing }) {
+function AddSenderDialog({ open, onOpenChange, onCreate, existing, brandName }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
 
   const submit = () => {
     const email = form.email.trim().toLowerCase();
     if (!EMAIL.test(email)) {
-      toast.error("Enter a valid from address.");
+      toast.error("Enter a valid reply-to address.");
       return;
     }
-    if (existing.some((s) => s.email === email)) {
-      toast.error("That address is already a sender.");
+    const fromName = form.fromName.trim();
+    if (existing.some((s) => s.email === email && s.fromName === fromName)) {
+      toast.error("You already have this sender.");
       return;
     }
-    onCreate({ fromName: form.fromName.trim(), email });
+    onCreate({ fromName, email });
     setForm(EMPTY_FORM);
     onOpenChange(false);
   };
@@ -109,14 +113,14 @@ function AddSenderDialog({ open, onOpenChange, onCreate, existing }) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Add sender identity</DialogTitle>
-          <DialogDescription>The domain must be one Geiger Dash can send for. Send a test from the sender to confirm it.</DialogDescription>
+          <DialogTitle>Add sender</DialogTitle>
+          <DialogDescription>Email leaves from a shared Geiger address with this name on it. Replies go straight to your own address.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
-          <Field label="From name" htmlFor="s-name">
-            <Input id="s-name" value={form.fromName} onChange={(e) => set("fromName")(e.target.value)} placeholder="e.g. Halcyon Studio" autoFocus />
+          <Field label="Sender name" htmlFor="s-name" hint={brandName ? "Empty uses the name from Branding." : undefined}>
+            <Input id="s-name" maxLength={64} value={form.fromName} onChange={(e) => set("fromName")(e.target.value)} placeholder={brandName || "e.g. Halcyon Studio"} autoFocus />
           </Field>
-          <Field label="From address" htmlFor="s-email">
+          <Field label="Replies go to" htmlFor="s-email">
             <Input
               id="s-email"
               type="email"
@@ -128,20 +132,20 @@ function AddSenderDialog({ open, onOpenChange, onCreate, existing }) {
                   submit();
                 }
               }}
-              placeholder="e.g. hello@halcyon.studio"
+              placeholder="hello@yourcompany.com"
             />
           </Field>
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={submit} disabled={!form.email.trim()}>Add sender</Button>
+          <Button onClick={submit} disabled={!form.email.trim() || !(form.fromName.trim() || brandName)}>Add sender</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
 
-function TestSendDialog({ sender, onOpenChange, onSend, defaultTo }) {
+function TestSendDialog({ sender, brandName, onOpenChange, onSend, defaultTo }) {
   const [to, setTo] = useState(defaultTo || "");
   const [pending, setPending] = useState(false);
   const send = async () => {
@@ -160,7 +164,7 @@ function TestSendDialog({ sender, onOpenChange, onSend, defaultTo }) {
         <DialogHeader>
           <DialogTitle>Send a test email</DialogTitle>
           <DialogDescription>
-            Sends a short test from <span className="font-medium text-foreground">{sender?.email}</span> through Geiger Dash.
+            Sends a short email as <span className="font-medium text-foreground">{sender?.fromName || brandName || sender?.email}</span>, so you can check the name and reply to it.
           </DialogDescription>
         </DialogHeader>
         <Field label="Send to" htmlFor="t-to">
@@ -179,33 +183,34 @@ function TestSendDialog({ sender, onOpenChange, onSend, defaultTo }) {
 
 const toDraft = (s) => ({ fromName: s.fromName || "", email: s.email || "" });
 
-function SenderEditor({ record, isDefault, canManage, now, onBack, onSave, onDelete, onTest, onSetDefault }) {
+function SenderEditor({ record, brandName, isDefault, canManage, now, onBack, onSave, onDelete, onTest, onSetDefault }) {
   const [draft, setDraft] = useState(() => toDraft(record));
   const [saving, setSaving] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
   const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record));
-  const { setTab } = useWorkspaceUrl();
 
   const save = async () => {
     const email = draft.email.trim().toLowerCase();
     if (!EMAIL.test(email)) {
-      toast.error("A sender needs a valid from address.");
+      toast.error("Enter a valid reply-to address.");
       return;
     }
     setSaving(true);
-    await onSave(record.id, { fromName: draft.fromName.trim(), email });
+    const next = { fromName: draft.fromName.trim(), email };
+    if (await onSave(record.id, next)) setDraft(next);
     setSaving(false);
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput
           value={draft.fromName}
           onChange={(e) => set("fromName")(e.target.value)}
-          aria-label="From name"
-          placeholder={record.email}
+          aria-label="Sender name"
+          placeholder={brandName || record.email}
           disabled={!canManage}
           className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl"
         />
@@ -215,7 +220,7 @@ function SenderEditor({ record, isDefault, canManage, now, onBack, onSave, onDel
       badges={
         <>
           {isDefault ? <Badge variant="info">Default</Badge> : null}
-          <span className="font-mono text-xs text-text-tertiary">{record.email}</span>
+          <span className="text-xs text-text-tertiary">Replies go to {record.email}</span>
           <span className="text-xs text-text-tertiary">· Added {formatDate(record.createdAt)}</span>
         </>
       }
@@ -237,35 +242,35 @@ function SenderEditor({ record, isDefault, canManage, now, onBack, onSave, onDel
       {({ active }) => (
         <>
           {active === "identity" ? (
-            <SectionCard bare title="From details" description="How this sender appears in recipients' inboxes.">
+            <SectionCard bare title="Name and replies" description="Email leaves from a shared Geiger address, because sending from your own domain isn't available yet.">
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="From name" htmlFor="se-name" hint="Shown in the recipient's inbox next to the subject.">
-                  <Input id="se-name" value={draft.fromName} disabled={!canManage} onChange={(e) => set("fromName")(e.target.value)} placeholder="e.g. Halcyon Studio" />
+                <Field label="Sender name" htmlFor="se-name" hint={brandName ? "What people see next to the subject. Empty uses the name from Branding." : "What people see next to the subject."}>
+                  <Input id="se-name" maxLength={64} value={draft.fromName} disabled={!canManage} onChange={(e) => set("fromName")(e.target.value)} placeholder={brandName || "e.g. Halcyon Studio"} />
                 </Field>
-                <Field label="From address" htmlFor="se-email" hint="Changing it resets verification until the next test.">
-                  <Input id="se-email" type="email" value={draft.email} disabled={!canManage} onChange={(e) => set("email")(e.target.value)} placeholder="e.g. hello@halcyon.studio" />
+                <Field label="Replies go to" htmlFor="se-email" hint="Your own address. Answers to your emails arrive there.">
+                  <Input id="se-email" type="email" value={draft.email} disabled={!canManage} onChange={(e) => set("email")(e.target.value)} placeholder="hello@yourcompany.com" />
                 </Field>
               </div>
             </SectionCard>
           ) : null}
 
-          {active === "verification" ? (
-            <SectionCard bare title="Test & default" description="Prove the address can send, check its domain and choose the default sender.">
+          {active === "test" ? (
+            <SectionCard bare title="Test and default" description="Send yourself one, and choose who email is from when a campaign doesn't say.">
               <SettingsList>
                 <SettingRow
                   title="Last test"
                   description={
                     record.lastTest
                       ? record.verification === "failed"
-                        ? `Rejected ${formatRelative(record.lastTest.createdAt, now)}: ${record.lastTest.error || "the provider refused the sender."}`
-                        : `Accepted ${formatRelative(record.lastTest.createdAt, now)} — this address can send.`
-                      : "No test has been sent from this address yet."
+                        ? `Failed ${formatRelative(record.lastTest.createdAt, now)}: ${record.lastTest.error || "the email wasn't accepted."}`
+                        : `Sent ${formatRelative(record.lastTest.createdAt, now)}${record.lastTest.to ? ` to ${record.lastTest.to}` : ""}.`
+                      : "No test sent yet."
                   }
                   control={<StatusPill status={record.verification} map={SENDER_STATUS_MAP} />}
                 />
                 <SettingRow
                   title="Send test"
-                  description="A real email through Geiger Dash, logged under Message Logs."
+                  description={dirty ? "Save your changes first." : "A real email, listed under Message Logs."}
                   control={
                     <Button variant="outline" size="sm" className={OUTLINE_BUTTON} disabled={!canManage || dirty} onClick={() => onTest(record)}>
                       <Send className="h-4 w-4" /> Send test
@@ -273,17 +278,8 @@ function SenderEditor({ record, isDefault, canManage, now, onBack, onSave, onDel
                   }
                 />
                 <SettingRow
-                  title="Sending domain"
-                  description={`SPF, DKIM and DMARC for ${domainOf(record.email)} are checked under Deliverability.`}
-                  control={
-                    <Button variant="ghost" size="sm" className="text-text-secondary hover:bg-surface-hover hover:text-foreground" onClick={() => setTab("Sending Domains")}>
-                      Sending domains <ArrowUpRight className="h-3.5 w-3.5" />
-                    </Button>
-                  }
-                />
-                <SettingRow
                   title="Default sender"
-                  description="Campaigns and transactional email send from the default unless they set their own."
+                  description="Campaigns, automations and transactional email use it unless they set their own."
                   control={
                     isDefault ? (
                       <Badge variant="info">Default</Badge>
@@ -314,10 +310,13 @@ export function EmailChannelScreen() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [testTarget, setTestTarget] = useState(null);
   const [tests, setTests] = useState([]);
-  const [recent, setRecent] = useState([]);
+  const { deliveryStats } = useChannelFormat();
+  const [counts, setCounts] = useState(null);
   const [setupPending, setSetupPending] = useState(false);
   const [myEmail, setMyEmail] = useState("");
-  const { recordId, openRecord, closeRecord } = useWorkspaceUrl();
+  const [address, setAddress] = useState(null);
+  const [brandName, setBrandName] = useState("");
+  const { recordId, openRecord, closeRecord, setTab } = useWorkspaceUrl();
 
   useEffect(() => {
     if (!projectId) return undefined;
@@ -325,13 +324,15 @@ export function EmailChannelScreen() {
     const since = new Date(now - 30 * 86_400_000).toISOString();
     Promise.all([
       listDeliveries(projectId, { channel: "email", sourceType: "test", limit: 300 }),
-      listDeliveries(projectId, { channel: "email", since, limit: 5000 }),
-    ]).then(([testRows, recentRows]) => {
+      loadDeliveryCounts(projectId, { channel: "email", since }),
+    ]).then(([testRows, totals]) => {
       if (!alive) return;
       setTests(testRows ?? []);
-      setRecent(recentRows ?? []);
+      setCounts(totals);
     });
     getUser().then((u) => alive && setMyEmail(u?.email || ""));
+    getBrandKit(projectId).then((kit) => alive && setAddress(kit ? kit.companyAddress : null));
+    getWorkspaceSettings(projectId).then((saved) => alive && setBrandName(saved?.sending?.fromName || saved?.general?.name || ""));
     return () => {
       alive = false;
     };
@@ -340,17 +341,19 @@ export function EmailChannelScreen() {
   const settings = useMemo(() => channelSettings(connection, "email"), [connection]);
   const rawSenders = useMemo(() => (Array.isArray(connection?.senders) ? connection.senders : []), [connection]);
 
-  // Each sender's verification is its latest test delivery (newest first from the data layer).
+  // Each sender's state is its latest test delivery (newest first from the data layer).
   const senders = useMemo(
     () =>
       rawSenders.map((s) => {
-        const lastTest = tests.find((d) => d.senderId === s.id && (d.from || "").toLowerCase() === s.email) || null;
-        const verification = !lastTest ? "untested" : ["failed", "bounced", "not_sent"].includes(lastTest.status) ? "failed" : "verified";
+        const lastTest = tests.find((d) => d.senderId === s.id) || null;
+        const verification = !lastTest ? "untested" : ["failed", "bounced", "not_sent"].includes(lastTest.status) ? "failed" : "tested";
         return { ...s, lastTest, verification };
       }),
     [rawSenders, tests],
   );
 
+  // A sender without its own name shows the one from Branding.
+  const nameOf = (s) => s?.fromName || brandName || s?.email;
   const defaultSenderId = settings.defaultSender || senders.find((s) => s.isDefault)?.id || "";
 
   const filtered = useMemo(() => {
@@ -363,7 +366,7 @@ export function EmailChannelScreen() {
   }, [senders, query, statusFilter]);
 
   const pager = usePagination(filtered, { resetKey: `${query}|${statusFilter}` });
-  const stats = useMemo(() => deliveryStats(recent), [recent]);
+  const stats = useMemo(() => deliveryStats(counts), [deliveryStats, counts]);
 
   // The email connection row holds senders + settings; create it on first use.
   const ensureConnection = async () => {
@@ -389,7 +392,7 @@ export function EmailChannelScreen() {
       return;
     }
     setConnection(normalizeConnection(res.data.connection));
-    toast.success(res.data.connection.status === "connected" ? "Email delivery is ready." : "Saved — email delivery still isn't configured.");
+    toast.success(res.data.connection.status === "connected" ? "Email delivery is ready." : "Saved. Email still isn't switched on for this workspace.");
   };
 
   // Optimistic sender list write through merge_meta; rolls back on failure.
@@ -415,16 +418,14 @@ export function EmailChannelScreen() {
     const first = rawSenders.length === 0;
     const next = [...strip(rawSenders), { id, ...s, isDefault: first, createdAt: new Date().toISOString() }];
     const patch = first ? { settings: { ...(connection?.settings || {}), defaultSender: id } } : {};
-    if (await persistSenders(next, patch, `Added ${s.email}. Send a test to verify it.`)) openRecord(id);
+    if (await persistSenders(next, patch, `Added ${nameOf(s)}. Send yourself a test to see how it looks.`)) openRecord(id);
   };
 
-  const handleSave = async (id, patch) => {
-    await persistSenders(strip(rawSenders).map((s) => (s.id === id ? { ...s, ...patch } : s)), {}, "Sender saved.");
-  };
+  const handleSave = (id, patch) => persistSenders(strip(rawSenders).map((s) => (s.id === id ? { ...s, ...patch } : s)), {}, "Sender saved.");
 
   const makeDefault = async (s) => {
     const next = strip(rawSenders).map((x) => ({ ...x, isDefault: x.id === s.id }));
-    await persistSenders(next, { settings: { ...(connection?.settings || {}), defaultSender: s.id } }, `${s.email} is now the default sender.`);
+    await persistSenders(next, { settings: { ...(connection?.settings || {}), defaultSender: s.id } }, `${nameOf(s)} is now the default sender.`);
   };
 
   const handleDelete = async (s) => {
@@ -432,8 +433,11 @@ export function EmailChannelScreen() {
     const remaining = strip(rawSenders).filter((x) => x.id !== s.id);
     const nextDefault = defaultSenderId === s.id ? remaining[0]?.id || "" : defaultSenderId;
     const next = remaining.map((x) => ({ ...x, isDefault: x.id === nextDefault }));
-    if (await persistSenders(next, { settings: { ...(connection?.settings || {}), defaultSender: nextDefault } }, `Removed ${s.email}.`)) {
-      if (s.id === recordId) closeRecord();
+    if (await persistSenders(next, { settings: { ...(connection?.settings || {}), defaultSender: nextDefault } }, `Removed ${nameOf(s)}.`)) {
+      if (s.id === recordId) {
+        forgetUnsaved();
+        closeRecord();
+      }
     }
   };
 
@@ -450,7 +454,7 @@ export function EmailChannelScreen() {
       status: res.data.status,
       error: res.data.error,
       senderId: sender.id,
-      from: sender.email,
+      to,
       createdAt: new Date().toISOString(),
     };
     setTests((prev) => [delivery, ...prev]);
@@ -481,15 +485,15 @@ export function EmailChannelScreen() {
     <DeleteConfirmDialog
       target={deleteTarget}
       title="Remove sender"
-      name={deleteTarget?.email}
+      name={nameOf(deleteTarget)}
       confirmLabel="Remove"
-      description="Campaigns that name it fall back to the default sender."
+      description="Campaigns that already use this name and address keep them."
       onCancel={() => setDeleteTarget(null)}
       onConfirm={handleDelete}
     />
   );
   const testDialog = (
-    <TestSendDialog key={testTarget?.id || "none"} sender={testTarget} defaultTo={myEmail} onOpenChange={(o) => !o && setTestTarget(null)} onSend={sendTest} />
+    <TestSendDialog key={testTarget?.id || "none"} sender={testTarget} brandName={brandName} defaultTo={myEmail} onOpenChange={(o) => !o && setTestTarget(null)} onSend={sendTest} />
   );
 
   const open = senders.find((s) => s.id === recordId);
@@ -499,6 +503,7 @@ export function EmailChannelScreen() {
         <SenderEditor
           key={`${open.id}:${open.email}:${open.fromName}`}
           record={open}
+          brandName={brandName}
           isDefault={open.id === defaultSenderId}
           canManage={canManage}
           now={now}
@@ -524,22 +529,21 @@ export function EmailChannelScreen() {
   const columns = [
     {
       key: "identity",
-      header: "Identity",
+      header: "Sender",
       render: (s) => (
         <div className="flex items-center gap-3">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-active text-muted-foreground">
             <Mail className="h-4 w-4" />
           </span>
           <div className="flex min-w-0 flex-col">
-            <span className="font-medium text-foreground">{s.fromName || s.email}</span>
-            <span className="truncate text-xs text-text-secondary">{s.email}</span>
+            <span className="font-medium text-foreground">{nameOf(s)}</span>
+            <span className="truncate text-xs text-text-secondary">Replies go to {s.email}</span>
           </div>
           {s.id === defaultSenderId ? <Badge variant="info">Default</Badge> : null}
         </div>
       ),
     },
-    { key: "domain", header: "Domain", className: "whitespace-nowrap font-mono text-xs text-muted-foreground", render: (s) => domainOf(s.email) },
-    { key: "status", header: "Verification", className: "whitespace-nowrap", render: (s) => <StatusPill status={s.verification} map={SENDER_STATUS_MAP} /> },
+    { key: "status", header: "Test", className: "whitespace-nowrap", render: (s) => <StatusPill status={s.verification} map={SENDER_STATUS_MAP} /> },
     { key: "tested", header: "Last test", className: "whitespace-nowrap text-muted-foreground", render: (s) => (s.lastTest ? formatRelative(s.lastTest.createdAt, now) : "—") },
     {
       key: "actions",
@@ -547,7 +551,7 @@ export function EmailChannelScreen() {
       align: "right",
       render: (s) => (
         <ActionMenu
-          label={`Actions for ${s.email}`}
+          label={`Actions for ${nameOf(s)}`}
           items={[
             { label: "Edit sender", icon: Pencil, onSelect: () => openRecord(s.id) },
             canManage && { label: "Send test", icon: Send, onSelect: () => setTestTarget(s) },
@@ -564,7 +568,7 @@ export function EmailChannelScreen() {
     <MainScreenWrapper>
       <ScreenHeader
         title="Email"
-        description="Sender identities, the default sender and delivery rules for email sent through Geiger Dash."
+        description="Who your email is from, where replies go, and when it may be sent."
         actions={
           canManage ? (
             <Button onClick={() => setCreateOpen(true)}>
@@ -579,28 +583,42 @@ export function EmailChannelScreen() {
       <SectionCard>
         <SettingsList>
           <SettingRow
-            title="Geiger Dash email API"
+            title="Email sending"
             description={
               status
                 ? emailConfigured
-                  ? `Email leaves through ${status.email.apiHost} with its send log and Resend account.`
-                  : "GEIGER_EMAIL_API_KEY isn't set on this deployment, so email can't be sent. Add a Dash API key to the environment."
+                  ? "Email leaves from a shared Geiger address with your sender name on it."
+                  : "Email isn't switched on for this workspace yet, so nothing can be sent."
                 : "Checking the deployment…"
             }
             control={
               status ? (
-                <Badge variant={emailConfigured ? "success" : "warning"}>{emailConfigured ? "Configured" : "Not configured"}</Badge>
+                <Badge variant={emailConfigured ? "success" : "warning"}>{emailConfigured ? "Ready" : "Not set up"}</Badge>
               ) : (
                 <Loader2 className="h-4 w-4 animate-spin text-text-secondary" />
               )
             }
           />
+          {address != null ? (
+            <SettingRow
+              title="Postal address"
+              description={address ? address.replace(/\s*\n\s*/g, ", ") : "The law requires one in every marketing email, so campaigns can't be sent without it."}
+              control={
+                <div className="flex items-center gap-2">
+                  {address ? null : <Badge variant="warning">Missing</Badge>}
+                  <Button variant="outline" size="sm" className={OUTLINE_BUTTON} onClick={() => setTab("Branding")}>
+                    {address ? "Change" : "Add address"} <ArrowUpRight className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              }
+            />
+          ) : null}
           <SettingRow
             title="Email channel"
             description={
               connection
                 ? connection.health?.lastError || `Last checked ${formatRelative(connection.lastCheckedAt, now)}.`
-                : "Not set up for this project yet — senders and settings are stored on the channel."
+                : "Not set up for this project yet. Adding a sender sets it up."
             }
             control={
               <div className="flex items-center gap-2">
@@ -619,12 +637,12 @@ export function EmailChannelScreen() {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[360px_1fr]">
         <SectionCard title="Sending defaults" contentClassName="space-y-4">
-          <Field label="Default sender" hint="Used when a campaign or template doesn't set its own from address.">
-            <Select value={draft.values.defaultSender || undefined} onValueChange={(v) => draft.set({ defaultSender: v })} disabled={!canManage || !senders.length}>
+          <Field label="Default sender" hint="Used when a campaign or template doesn't set its own.">
+            <Select value={draft.values.defaultSender || ""} onValueChange={(v) => draft.set({ defaultSender: v })} disabled={!canManage || !senders.length}>
               <SelectTrigger className="w-full"><SelectValue placeholder={senders.length ? "Choose a sender" : "Add a sender first"} /></SelectTrigger>
               <SelectContent>
                 {senders.map((s) => (
-                  <SelectItem key={s.id} value={s.id}>{s.fromName ? `${s.fromName} <${s.email}>` : s.email}</SelectItem>
+                  <SelectItem key={s.id} value={s.id}>{`${nameOf(s)} (${s.email})`}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -639,8 +657,8 @@ export function EmailChannelScreen() {
 
         <div className="min-w-0 space-y-4">
           <div>
-            <h2 className="text-sm font-semibold text-foreground">Sender identities</h2>
-            <p className="text-xs text-text-secondary">Addresses your campaigns and transactional email can send from.</p>
+            <h2 className="text-sm font-semibold text-foreground">Senders</h2>
+            <p className="text-xs text-text-secondary">The names your email can be from, each with the address its replies go to.</p>
           </div>
           <Toolbar>
             <div className="flex items-center gap-2">
@@ -662,8 +680,8 @@ export function EmailChannelScreen() {
                     icon={Mail}
                     filtersActive={filtersActive}
                     onClear={clearFilters}
-                    title="No sender identities yet"
-                    description="Add the address your email should come from, then send a test to verify it."
+                    title="No senders yet"
+                    description="Add the name people should see and the address their replies should go to."
                     action={
                       canManage ? (
                         <Button onClick={() => setCreateOpen(true)}>
@@ -682,7 +700,7 @@ export function EmailChannelScreen() {
 
       <RecentDeliveries channel="email" description="The latest email deliveries from every source." />
 
-      <AddSenderDialog open={createOpen} onOpenChange={setCreateOpen} onCreate={handleCreate} existing={rawSenders} />
+      <AddSenderDialog open={createOpen} onOpenChange={setCreateOpen} onCreate={handleCreate} existing={rawSenders} brandName={brandName} />
       {deleteDialog}
       {testDialog}
     </MainScreenWrapper>

@@ -15,7 +15,8 @@ import {
   Input,
   cn,
 } from "@geiger/ui";
-import { DANGER_BUTTON, OUTLINE_BUTTON, copyText, initials } from "./constants";
+import { DANGER_BUTTON, LIST_LIMIT, OUTLINE_BUTTON, copyText, initials } from "./constants";
+import { useCommerceFormat } from "./use_commerce_format";
 
 // Small pieces the commerce screens share: read-only values, copyable fields, product thumbnails and
 // the destructive confirm dialog.
@@ -73,6 +74,13 @@ export function ConfirmDialog({ open, onOpenChange, title, description, confirmL
       </DialogContent>
     </Dialog>
   );
+}
+
+// Said out loud when a list stops at its limit, so the numbers on the page aren't mistaken for all of them.
+export function CapNote({ shown, itemLabel }) {
+  const { count } = useCommerceFormat();
+  if (shown < LIST_LIMIT) return null;
+  return <p className="text-xs text-text-secondary">Showing the newest {count(LIST_LIMIT)} {itemLabel}. The numbers on this page cover those.</p>;
 }
 
 export function ListEmpty({ icon, title, description, action }) {

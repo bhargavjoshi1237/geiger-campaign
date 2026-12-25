@@ -95,69 +95,8 @@ export const DANGER_ICON_BUTTON =
 
 export const DANGER_BUTTON = "bg-red-500/90 text-white hover:bg-red-500";
 
-export function money(value, currency = "USD") {
-  try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value) || 0);
-  } catch {
-    return `${(Number(value) || 0).toFixed(2)} ${currency}`;
-  }
-}
-
-// Whole-unit money for KPI tiles.
-export function moneyShort(value, currency = "USD") {
-  try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: 0 }).format(Math.round(Number(value) || 0));
-  } catch {
-    return `${Math.round(Number(value) || 0)} ${currency}`;
-  }
-}
-
-export const count = (n) => Number(n || 0).toLocaleString("en-US");
-
-export function formatDate(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-}
-
-export function formatDateTime(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
-}
-
-export function relativeTime(iso, now = Date.now()) {
-  if (!iso) return "—";
-  const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return "—";
-  const diff = now - t;
-  const future = diff < 0;
-  const minutes = Math.round(Math.abs(diff) / 60_000);
-  let label;
-  if (minutes < 1) return "just now";
-  if (minutes < 60) label = `${minutes}m`;
-  else if (minutes < 60 * 24) label = `${Math.round(minutes / 60)}h`;
-  else if (minutes < 60 * 24 * 30) label = `${Math.round(minutes / 1440)}d`;
-  else return formatDate(iso);
-  return future ? `in ${label}` : `${label} ago`;
-}
-
-// <input type="date"> value <-> ISO timestamp (start of that day, local time).
-export function isoToDateInput(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-export function dateInputToIso(value, endOfDay = false) {
-  if (!value) return null;
-  const d = new Date(`${value}T${endOfDay ? "23:59:59" : "00:00:00"}`);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
+// How many products, carts and orders a screen loads, newest first.
+export const LIST_LIMIT = 20_000;
 
 export function initials(name) {
   return String(name || "")

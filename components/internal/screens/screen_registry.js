@@ -32,17 +32,21 @@ import { WhatsAppScreen } from "./channels/whatsapp_screen";
 import { PushScreen } from "./channels/push_screen";
 import { InAppScreen } from "./channels/in_app_screen";
 
+// Creators
+import { CreatorDiscoveryScreen } from "./creators/creator_discovery_screen";
+import { OutreachScreen } from "./creators/outreach_screen";
+import { CollaborationsScreen } from "./creators/collaborations_screen";
+import { UgcLibraryScreen } from "./creators/ugc_library_screen";
+import { AffiliateLinksScreen } from "./creators/affiliate_links_screen";
+import { PayoutsScreen } from "./creators/payouts_screen";
+
 // Transactional
 import { EmailApiScreen } from "./transactional/email_api_screen";
-import { SmtpRelayScreen } from "./transactional/smtp_relay_screen";
 import { TransactionalTemplatesScreen } from "./transactional/transactional_templates_screen";
 import { InboundRoutingScreen } from "./transactional/inbound_routing_screen";
 import { MessageLogsScreen } from "./transactional/message_logs_screen";
 
 // Deliverability
-import { SendingDomainsScreen } from "./deliverability/sending_domains_screen";
-import { AuthenticationScreen } from "./deliverability/authentication_screen";
-import { DedicatedIpsScreen } from "./deliverability/dedicated_ips_screen";
 import { IpWarmupScreen } from "./deliverability/ip_warmup_screen";
 import { InboxPlacementScreen } from "./deliverability/inbox_placement_screen";
 import { BlocklistMonitorScreen } from "./deliverability/blocklist_monitor_screen";
@@ -66,6 +70,7 @@ import { FormsScreen } from "./acquisition/forms_screen";
 import { LandingPagesScreen } from "./acquisition/landing_pages_screen";
 import { PopupsScreen } from "./acquisition/popups_screen";
 import { SurveysScreen } from "./acquisition/surveys_screen";
+import { LinkInBioScreen } from "./social/link_in_bio_screen";
 import { SourceTrackingScreen } from "./acquisition/source_tracking_screen";
 
 // Commerce
@@ -118,7 +123,7 @@ import { ConnectionsScreen } from "./settings/connections_screen";
 import { AdvancedSettingsScreen } from "./settings/advanced_settings_screen";
 
 // Maps a sidebar tab title to the screen component that renders it.
-// Titles not present here fall back to the ComingSoonScreen.
+// Later tabs (laterNav in sidebar_data.js) stay out on purpose, so they show the ComingSoonScreen.
 export const SCREEN_REGISTRY = {
   Overview: CampaignOverviewScreen,
 
@@ -154,17 +159,21 @@ export const SCREEN_REGISTRY = {
   Push: PushScreen,
   "In-App": InAppScreen,
 
+  // Creators
+  "Creator Discovery": CreatorDiscoveryScreen,
+  Outreach: OutreachScreen,
+  Collaborations: CollaborationsScreen,
+  "UGC Library": UgcLibraryScreen,
+  "Affiliate Links": AffiliateLinksScreen,
+  Payouts: PayoutsScreen,
+
   // Transactional
   "Email API": EmailApiScreen,
-  "SMTP Relay": SmtpRelayScreen,
   "Transactional Templates": TransactionalTemplatesScreen,
   "Inbound Routing": InboundRoutingScreen,
   "Message Logs": MessageLogsScreen,
 
   // Deliverability
-  "Sending Domains": SendingDomainsScreen,
-  Authentication: AuthenticationScreen,
-  "Dedicated IPs": DedicatedIpsScreen,
   "IP Warmup": IpWarmupScreen,
   "Inbox Placement": InboxPlacementScreen,
   "Blocklist Monitor": BlocklistMonitorScreen,
@@ -188,6 +197,7 @@ export const SCREEN_REGISTRY = {
   "Landing Pages": LandingPagesScreen,
   Popups: PopupsScreen,
   Surveys: SurveysScreen,
+  "Link in Bio": LinkInBioScreen,
   "Source Tracking": SourceTrackingScreen,
 
   // Commerce

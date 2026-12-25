@@ -9,6 +9,7 @@ import FilterDropdown from "@/components/internal/screens/overview/filter_dropdo
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { isFeatureKey } from "@/lib/data/merge_fields";
 import { listCampaigns } from "@/lib/supabase/campaigns";
 import { listContacts } from "@/lib/supabase/contacts";
 import { listEmailTemplates } from "@/lib/supabase/email_templates";
@@ -51,6 +52,7 @@ import {
   Toolbar,
   cn,
 } from "@geiger/ui";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const VIEW_OPTIONS = [
   { value: "tags", label: "Merge tags" },
@@ -59,12 +61,7 @@ const VIEW_OPTIONS = [
 ];
 const TAB_KEYS = new Set(VIEW_OPTIONS.map((t) => t.value));
 
-const GROUP_FILTER_OPTIONS = [
-  { value: "all", label: "All fields" },
-  { value: "Contact", label: "Contact" },
-  { value: "Custom fields", label: "Custom fields" },
-  { value: "Links and dates", label: "Links and dates" },
-];
+const groupFilterOptions = (groups) => [{ value: "all", label: "All fields" }, ...groups.map((g) => ({ value: g.group, label: g.group }))];
 
 const KIND_FILTER_OPTIONS = [
   { value: "all", label: "All sources" },
@@ -77,6 +74,8 @@ const KIND_LABEL = { campaign: "Campaign", template: "Template", block: "Saved b
 const CONTACT_LIMIT = 1000;
 const SYSTEM_GROUP = "Links and dates";
 const SYSTEM_KEYS = new Set(SYSTEM_MERGE_TAGS.map((t) => t.key));
+// Links, dates, coupons, products, custom objects and catalog items aren't part of a contact's own fields.
+const filledAtSend = (key) => SYSTEM_KEYS.has(key) || isFeatureKey(key);
 const isEmpty = (v) => v == null || v === "";
 const fieldLabeler = (groups) => {
   const labels = new Map(groups.flatMap((g) => g.fields).map((f) => [f.key, f.label]));
@@ -139,7 +138,7 @@ function CopyTagDialog({ field, sampleData, onOpenChange }) {
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Copy merge tag</DialogTitle>
-          <DialogDescription>Paste it into a subject line, a text block or an SMS. The fallback shows when a contact has no {field?.label?.toLowerCase()}.</DialogDescription>
+          <DialogDescription>Paste it into a subject line, a text block or an SMS. {field?.system ? "It's filled in when the message is sent. The fallback shows when there's nothing to fill in." : `The fallback shows when a contact has no ${field?.label?.toLowerCase()}.`}</DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
           <Field label="Fallback" htmlFor="tag-fallback" hint="Optional, e.g. “there” for “Hi {{first_name|there}}”.">
@@ -194,7 +193,7 @@ function MergeTagsTab({ groups, contactData, usage, onTab, canManageFields, view
     () =>
       groups.flatMap((g) =>
         g.fields.map((f) => {
-          const system = g.group === SYSTEM_GROUP;
+          const system = filledAtSend(f.key);
           const filled = system ? [] : contactData.filter((d) => !isEmpty(resolveMergeValue(d.data, f.key)));
           return { ...f, group: g.group, system, filled: filled.length, example: filled[0] ? String(resolveMergeValue(filled[0].data, f.key)) : "", usedIn: usage.get(f.key)?.size || 0 };
         }),
@@ -242,7 +241,7 @@ function MergeTagsTab({ groups, contactData, usage, onTab, canManageFields, view
       <Toolbar>
         <div className="flex items-center gap-2">
           {viewSwitch}
-          <FilterDropdown value={group} onValueChange={setGroup} options={GROUP_FILTER_OPTIONS} height="h-9" />
+          <FilterDropdown value={group} onValueChange={setGroup} options={groupFilterOptions(groups)} height="h-9" />
         </div>
         <SearchInput value={query} onChange={setQuery} placeholder="Search fields…" />
       </Toolbar>
@@ -277,7 +276,7 @@ function MergeTagsTab({ groups, contactData, usage, onTab, canManageFields, view
           ) : null}
         </p>
       ) : null}
-      <CopyTagDialog key={copyField?.key || "none"} field={copyField} sampleData={contactData} onOpenChange={(o) => !o && setCopyField(null)} />
+      <CopyTagDialog key={copyField?.key || "none"} field={copyField} sampleData={copyField?.system ? [] : contactData} onOpenChange={(o) => !o && setCopyField(null)} />
     </div>
   );
 }
@@ -307,7 +306,7 @@ function DynamicContentTab({ rows, contactCount, groups, onOpenSource, onPreview
       ),
     },
     { key: "rule", header: "Shown to", render: (r) => <span className="line-clamp-1 text-sm text-foreground">{describeCondition(r.rule, labelFor)}</span> },
-    { key: "reach", header: "Contacts who'd see it", render: (r) => <CoverageCell count={r.reach} total={contactCount} /> },
+    { key: "reach", header: "Contacts who'd see it", render: (r) => (r.reach == null ? <span className="text-sm text-text-secondary">Checked at send</span> : <CoverageCell count={r.reach} total={contactCount} />) },
     {
       key: "source",
       header: "In",
@@ -469,7 +468,7 @@ function PreviewTab({ sources, contacts, sourceId, setSourceId, groups, brand })
     return keys.map((key) => {
       const value = resolveMergeValue(data, key);
       const hasFallback = new RegExp(`\\{\\{\\s*${key.replace(/\./g, "\\.")}\\s*\\|`).test(source.text);
-      return { key, label: labelFor(key), value: isEmpty(value) ? "" : String(value), hasFallback, system: SYSTEM_KEYS.has(key) };
+      return { key, label: labelFor(key), value: isEmpty(value) ? "" : String(value), hasFallback, system: filledAtSend(key) };
     });
   }, [source, data, labelFor]);
 
@@ -571,7 +570,7 @@ function PreviewTab({ sources, contacts, sourceId, setSourceId, groups, brand })
                     <p className="text-sm text-foreground">{blockLabel(r.block.type)}</p>
                     <p className="line-clamp-1 text-xs text-text-secondary">{describeCondition(r.rule, labelFor)}</p>
                   </div>
-                  <Badge variant={r.shown ? "success" : "outline"}>{r.shown ? "Shown" : "Hidden"}</Badge>
+                  <Badge variant={r.shown && !isFeatureKey(r.rule.field) ? "success" : "outline"}>{isFeatureKey(r.rule.field) ? "Checked at send" : r.shown ? "Shown" : "Hidden"}</Badge>
                 </li>
               ))}
             </ul>
@@ -655,7 +654,7 @@ export function PersonalizationScreen() {
       walkBlocks(s.doc, (b) => {
         const rule = blockRule(b);
         if (!rule) return;
-        rows.push({ id: `${s.kind}:${s.id}:${b.id}`, source: s, block: b, rule, snippet: blockSnippet(b), reach: contactData.filter((d) => evaluateCondition(rule, d.data)).length });
+        rows.push({ id: `${s.kind}:${s.id}:${b.id}`, source: s, block: b, rule, snippet: blockSnippet(b), reach: isFeatureKey(rule.field) ? null : contactData.filter((d) => evaluateCondition(rule, d.data)).length });
       });
     }
     return rows;
@@ -670,7 +669,7 @@ export function PersonalizationScreen() {
       { label: "Merge fields", value: formatNumber(fieldCount) },
       { label: "Emails using merge tags", value: formatNumber(tagged) },
       { label: "Conditional blocks", value: formatNumber(dynamicRows.length) },
-      { label: "Contacts with a first name", value: formatRate(rate(named, contactData.length)) },
+      { label: "Contacts with a first name", value: statValue(formatRate(rate(named, contactData.length))) },
     ];
   }, [sources, contactData, resources.groups, dynamicRows]);
 

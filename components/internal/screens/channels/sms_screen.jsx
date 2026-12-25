@@ -8,7 +8,6 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useCan } from "@/context/rbac-context";
 import { apiDelete, apiPost } from "@/lib/api/client";
-import { listDeliveries } from "@/lib/supabase/deliveries";
 import { mergeConnectionMeta, normalizeConnection } from "@/lib/supabase/channel_connections";
 import { channelSettings, parseKeywordList } from "@/lib/channels/policy";
 import {
@@ -53,13 +52,14 @@ import {
   SaveChangesButton,
   SectionLoading,
   copyText,
-  deliveryStats,
+  loadDeliveryCounts,
   formatRelative,
   useChannelConnection,
   useChannelStatus,
   useNow,
   useSettingsDraft,
 } from "./channels_kit";
+import { useChannelFormat } from "./use_channel_format";
 
 // SMS through the customer's own Twilio account (pluggable provider, no carrier work here): connect +
 // live verification, sender numbers synced from Twilio, inbound routing, STOP/START/HELP handling and
@@ -202,7 +202,8 @@ export function SmsScreen() {
   const { status } = useChannelStatus();
   const canManage = useCan(CHANNEL_MANAGE);
   const now = useNow();
-  const [recent, setRecent] = useState([]);
+  const { deliveryStats } = useChannelFormat();
+  const [counts, setCounts] = useState(null);
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [inboundFilter, setInboundFilter] = useState("all");
@@ -214,8 +215,8 @@ export function SmsScreen() {
   useEffect(() => {
     if (!projectId) return undefined;
     let alive = true;
-    listDeliveries(projectId, { channel: "sms", since: new Date(now - 30 * 86_400_000).toISOString(), limit: 5000 }).then((rows) => {
-      if (alive) setRecent(rows ?? []);
+    loadDeliveryCounts(projectId, { channel: "sms", since: new Date(now - 30 * 86_400_000).toISOString() }).then((loaded) => {
+      if (alive) setCounts(loaded);
     });
     return () => {
       alive = false;
@@ -227,7 +228,7 @@ export function SmsScreen() {
   const numbers = useMemo(() => (Array.isArray(connection?.config?.numbers) ? connection.config.numbers : []), [connection]);
   const smsNumbers = numbers.filter((n) => (n.capabilities || []).includes("sms"));
   const defaultSender = settings.defaultSender || smsNumbers[0]?.number || "";
-  const stats = useMemo(() => deliveryStats(recent), [recent]);
+  const stats = useMemo(() => deliveryStats(counts), [deliveryStats, counts]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

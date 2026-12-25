@@ -25,7 +25,6 @@ import {
   SelectValue,
   cn,
 } from "@geiger/ui";
-import { formatMetric, formatPercent } from "@/lib/reporting/format";
 import {
   DIMENSION_MAP,
   METRICS,
@@ -37,7 +36,8 @@ import {
   widgetTitle,
 } from "@/lib/reporting/query";
 import { RANGE_OPTIONS, rangeLabel } from "@/lib/reporting/ranges";
-import { CategoryBars, ShareBar, TrendChart, deltaStat } from "./report_ui";
+import { CategoryBars, OtherCurrenciesNote, ShareBar, TrendChart, deltaStat } from "./report_ui";
+import { useReportFormat } from "./use_report_format";
 
 // Dashboard widgets: the four widget renderers over runQuery() and the add/edit widget dialog.
 
@@ -92,7 +92,9 @@ function WidgetMenu({ widget, index, count, onEdit, onMove, onRemove }) {
 }
 
 function KpiWidget({ widget, result, rangeKey, menu }) {
+  const fmt = useReportFormat();
   const stat = deltaStat({
+    fmt,
     label: widgetTitle(widget),
     value: result.value,
     previous: result.previous,
@@ -116,11 +118,13 @@ function KpiWidget({ widget, result, rangeKey, menu }) {
         ) : null}
       </div>
       <span className="mt-1.5 block text-[11px] text-text-tertiary">{stat.footer}</span>
+      <OtherCurrenciesNote others={result.others} className="mt-1 text-[11px]" />
     </div>
   );
 }
 
 function TableWidget({ result }) {
+  const fmt = useReportFormat();
   const { metric, rows } = result;
   const max = Math.max(0, ...rows.map((r) => Number(r.value) || 0));
   if (!rows.length) return <p className="py-10 text-center text-sm text-text-secondary">Nothing to show for this period yet.</p>;
@@ -131,11 +135,11 @@ function TableWidget({ result }) {
           <span className="min-w-0 truncate text-foreground">{r.label}</span>
           <span className="flex shrink-0 items-center gap-3 tabular-nums">
             {metric.rate ? (
-              <span className="text-xs text-text-tertiary">{(r.delivered || 0).toLocaleString("en-US")} delivered</span>
+              <span className="text-xs text-text-tertiary">{fmt.number(r.delivered)} delivered</span>
             ) : (
               <ShareBar value={max ? (Number(r.value) || 0) / max : 0} className="hidden w-16 sm:block" />
             )}
-            <span className="w-20 text-right font-medium text-foreground">{formatMetric(r.value, metric.format, result.currency)}</span>
+            <span className="min-w-20 text-right font-medium text-foreground">{fmt.metric(r.value, metric.format, result.currency)}</span>
           </span>
         </div>
       ))}
@@ -145,6 +149,7 @@ function TableWidget({ result }) {
 
 // One widget, computed from the shared prepared sources.
 export function DashboardWidget({ widget, index, count, prepared, dashboardRange, now, editable, onEdit, onMove, onRemove }) {
+  const { metric, otherCurrencies } = useReportFormat();
   const rangeKey = widget.range === "dashboard" ? dashboardRange : widget.range;
   const result = useMemo(
     () => runQuery({ metric: widget.metric, dimension: widget.dimension, range: rangeKey, limit: widget.widget === "table" ? 12 : 10 }, prepared, { now }),
@@ -163,7 +168,8 @@ export function DashboardWidget({ widget, index, count, prepared, dashboardRange
 
   const subtitle = [
     widget.range === "dashboard" ? null : rangeLabel(widget.range),
-    result.metric.rate && result.value != null ? `Overall ${formatPercent(result.value)}` : null,
+    result.metric.rate && result.value != null ? `Overall ${metric(result.value, result.metric.format, result.currency)}` : null,
+    otherCurrencies(result.others) || null,
   ]
     .filter(Boolean)
     .join(" · ");

@@ -1,6 +1,6 @@
 import { selectAll } from "@/lib/campaigns/metrics";
 import { campaignRoute } from "@/lib/campaigns/route_context";
-import { loadSendTimeSettings } from "@/lib/campaigns/sender";
+import { loadSendTimeSettings } from "@/lib/campaigns/send_time_settings";
 import { analyzeSendTimes, safeTimeZone } from "@/lib/campaigns/send_time";
 import { handle } from "@/lib/server/http";
 import { getWorkspaceSettings } from "@/lib/settings/server";

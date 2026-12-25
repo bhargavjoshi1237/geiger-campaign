@@ -12,18 +12,22 @@ export async function POST(request, { params }) {
   const { formId } = await params;
   let status = "error";
   let contactId = null;
+  let token = null;
   try {
     const { body } = await readPayload(request);
     const db = adminClient();
-    if (db && typeof body?.token === "string") {
-      const result = await confirmDoubleOptIn(db, body.token, { ip: clientIp(request), userAgent: userAgent(request) });
+    if (typeof body?.token === "string") token = body.token;
+    if (db && token) {
+      const result = await confirmDoubleOptIn(db, token, { ip: clientIp(request), userAgent: userAgent(request) });
       status = result.status === "invalid" ? "invalid" : "confirmed";
       contactId = result.contactId || null;
     }
   } catch (error) {
     console.error("[api.acquisition.confirm]", error);
   }
-  const response = NextResponse.redirect(appUrl(request, `/f/${formId}/confirm`, { status }), 303);
+  // After a failure the page offers the button again, so it needs the token back.
+  const retry = status === "error" && token ? { token } : {};
+  const response = NextResponse.redirect(appUrl(request, `/f/${formId}/confirm`, { status, ...retry }), 303);
   const cookie = contactId ? contactCookie(contactId) : null;
   if (cookie) response.headers.append("Set-Cookie", cookie);
   return response;

@@ -12,7 +12,9 @@ import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { getUser } from "@/lib/supabase/user";
 import { createSocialPost, updateSocialPost } from "@/lib/supabase/social_posts";
 import { LoadingPanel, NetworkIcon, useNow, useSocialPosts } from "./social_kit";
-import { NETWORK_FILTER_OPTIONS, OUTLINE_BUTTON, POST_STATUS_MAP, excerpt } from "./constants";
+import { NETWORK_FILTER_OPTIONS, OUTLINE_BUTTON, POST_STATUS_MAP, excerpt, fromLocalInput, toLocalInput } from "./constants";
+import { shown, shownDay } from "@/lib/settings/current_locale";
+import { monthOf, monthWeeks } from "@/lib/workspace/zoned_days";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -40,9 +42,12 @@ const TONE = {
   failed: "border-red-500/40 bg-red-500/10 text-red-800 hover:bg-red-500/20 dark:text-red-200",
 };
 
-const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+const dayKey = (at) => shown().dayKey(at);
+const firstOf = ({ year, index }) => `${year}-${String(index + 1).padStart(2, "0")}-01`;
+const atHour = (day, time = `${String(DEFAULT_HOUR).padStart(2, "0")}:00`) => fromLocalInput(`${day}T${time}`);
 const placedAt = (p) => (p.status === "published" ? p.publishedAt || p.scheduledAt : p.scheduledAt);
-const timeLabel = (iso) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+const timeLabel = (iso) => shown().time(iso);
+const tooSoon = (iso) => new Date(iso).getTime() < Date.now() + 60_000;
 
 export function SocialCalendarScreen() {
   const { projectId } = useProject();
@@ -52,10 +57,7 @@ export function SocialCalendarScreen() {
   const { openRecordInTab, setTab } = useWorkspaceUrl();
   const { posts, setPosts, loading, reload } = useSocialPosts(projectId);
   const now = useNow();
-  const [cursor, setCursor] = useState(() => {
-    const d = new Date();
-    return { year: d.getFullYear(), month: d.getMonth() };
-  });
+  const [cursor, setCursor] = useState(() => monthOf(dayKey(new Date())));
   const [network, setNetwork] = useState("all");
   const [view, setView] = useState("all");
   const [dragId, setDragId] = useState(null);
@@ -76,7 +78,7 @@ export function SocialCalendarScreen() {
     for (const p of visible) {
       const at = placedAt(p);
       if (!at) continue;
-      const key = dayKey(new Date(at));
+      const key = dayKey(at);
       if (!map.has(key)) map.set(key, []);
       map.get(key).push(p);
     }
@@ -86,23 +88,13 @@ export function SocialCalendarScreen() {
 
   const unscheduled = useMemo(() => visible.filter((p) => !placedAt(p) && ["draft", "in_review", "approved"].includes(p.status)), [visible]);
 
-  const cells = useMemo(() => {
-    const first = new Date(cursor.year, cursor.month, 1);
-    const days = new Date(cursor.year, cursor.month + 1, 0).getDate();
-    const out = [];
-    for (let i = 0; i < first.getDay(); i++) out.push(null);
-    for (let d = 1; d <= days; d++) out.push(new Date(cursor.year, cursor.month, d));
-    while (out.length % 7 !== 0) out.push(null);
-    return out;
-  }, [cursor]);
+  const cells = useMemo(() => monthWeeks(cursor.year, cursor.index).flat(), [cursor]);
 
-  const today = dayKey(new Date(now));
+  const today = dayKey(now);
   const monthStats = useMemo(() => {
     const inMonth = visible.filter((p) => {
       const at = placedAt(p);
-      if (!at) return false;
-      const d = new Date(at);
-      return d.getFullYear() === cursor.year && d.getMonth() === cursor.month;
+      return Boolean(at) && dayKey(at).slice(0, 7) === firstOf(cursor).slice(0, 7);
     });
     return {
       total: inMonth.length,
@@ -111,25 +103,20 @@ export function SocialCalendarScreen() {
     };
   }, [visible, cursor]);
 
-  const shift = (delta) =>
-    setCursor(({ year, month }) => {
-      const d = new Date(year, month + delta, 1);
-      return { year: d.getFullYear(), month: d.getMonth() };
-    });
+  const shift = (delta) => setCursor((month) => monthOf(firstOf(month), delta));
 
   const canMove = (p) => canEdit && !["published", "publishing"].includes(p.status) && (p.status !== "scheduled" || canPublish);
 
   const moveTo = async (postId, day) => {
     const post = posts.find((p) => p.id === postId);
     if (!post || !canMove(post)) return;
-    const prev = post.scheduledAt ? new Date(post.scheduledAt) : null;
-    const next = new Date(day.getFullYear(), day.getMonth(), day.getDate(), prev ? prev.getHours() : DEFAULT_HOUR, prev ? prev.getMinutes() : 0);
-    if (post.status === "scheduled" && next.getTime() < Date.now() + 60_000) {
+    const prev = post.scheduledAt || null;
+    const iso = atHour(day, prev ? toLocalInput(prev).slice(11) : undefined);
+    if (post.status === "scheduled" && tooSoon(iso)) {
       toast.error("Scheduled posts can only move to a future time.");
       return;
     }
-    if (prev && dayKey(prev) === dayKey(next)) return;
-    const iso = next.toISOString();
+    if (prev && dayKey(prev) === day) return;
     setPosts((list) => list.map((p) => (p.id === postId ? { ...p, scheduledAt: iso } : p)));
     const saved = await updateSocialPost(postId, { scheduledAt: iso });
     if (!saved) {
@@ -137,14 +124,13 @@ export function SocialCalendarScreen() {
       toast.error("Couldn't reschedule the post.");
       return;
     }
-    toast.success(`Moved to ${next.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })} at ${timeLabel(iso)}.`);
+    toast.success(`Moved to ${shown().date(iso, { weekday: "short", month: "short", day: "numeric" })} at ${timeLabel(iso)}.`);
   };
 
   const createOnDay = async (day) => {
     const user = await getUser();
-    const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), DEFAULT_HOUR, 0);
     const id = crypto.randomUUID();
-    const created = await createSocialPost(projectId, { id, title: "", body: "", status: "draft", scheduledAt: at.toISOString(), createdBy: user?.id || null });
+    const created = await createSocialPost(projectId, { id, title: "", body: "", status: "draft", scheduledAt: atHour(day), createdBy: user?.id || null });
     if (!created) {
       toast.error("Couldn't create the draft.");
       return;
@@ -204,7 +190,7 @@ export function SocialCalendarScreen() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <h2 className="min-w-40 text-lg font-semibold text-foreground">
-            {MONTHS[cursor.month]} {cursor.year}
+            {MONTHS[cursor.index]} {cursor.year}
           </h2>
           <div className="flex items-center gap-1">
             <Button variant="outline" size="icon-sm" onClick={() => shift(-1)} className="bg-surface-card" aria-label="Previous month">
@@ -218,10 +204,7 @@ export function SocialCalendarScreen() {
             variant="ghost"
             size="sm"
             className="text-muted-foreground"
-            onClick={() => {
-              const d = new Date(now);
-              setCursor({ year: d.getFullYear(), month: d.getMonth() });
-            }}
+            onClick={() => setCursor(monthOf(today))}
           >
             Today
           </Button>
@@ -247,9 +230,9 @@ export function SocialCalendarScreen() {
             </div>
             <div className="grid grid-cols-7">
               {cells.map((day, i) => {
-                const key = day ? dayKey(day) : `empty-${i}`;
+                const key = day || `empty-${i}`;
                 const items = day ? byDay.get(key) || [] : [];
-                const past = day && new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime() <= now;
+                const past = day && day < today;
                 return (
                   <div
                     key={key}
@@ -280,13 +263,13 @@ export function SocialCalendarScreen() {
                       <>
                         <div className="flex items-center justify-between px-1">
                           <span className={cn("text-xs tabular-nums", key === today ? "flex h-5 w-5 items-center justify-center rounded-full bg-primary font-semibold text-primary-foreground" : "text-text-secondary")}>
-                            {day.getDate()}
+                            {Number(day.slice(8))}
                           </span>
                           {canEdit && !past ? (
                             <button
                               type="button"
                               onClick={() => createOnDay(day)}
-                              aria-label={`New post on ${day.toDateString()}`}
+                              aria-label={`New post on ${shownDay(day)}`}
                               className="rounded p-0.5 text-text-tertiary opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
                             >
                               <Plus className="h-3.5 w-3.5" />

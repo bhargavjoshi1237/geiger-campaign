@@ -30,11 +30,13 @@ import {
   cn,
 } from "@geiger/ui";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
+import { statValue } from "@/components/internal/shared/stat_value";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { apiPost } from "@/lib/api/client";
+import { canAttach, lineTakesMedia, smsLine } from "@/lib/inbox/attachments";
 import { composerState } from "@/lib/inbox/composer";
 import { slaState } from "@/lib/inbox/sla";
 import { formatDuration, formatListTime } from "@/lib/inbox/format";
@@ -50,7 +52,8 @@ import { Avatar, MessageList, SlaChip, ThreadHeader, WindowStrip } from "./inbox
 import { Composer } from "./inbox_composer";
 import { ContactPanel } from "./inbox_contact_panel";
 import { SavedRepliesDialog } from "./saved_replies_manager";
-import { CHANNELS, PRIORITY_OPTIONS, STATUS_TABS, channelMeta, conversationName } from "./constants";
+import { CHANNELS, HAS_ROUTING_RULES, PRIORITY_OPTIONS, STATUS_TABS, channelMeta, conversationName } from "./constants";
+import { shown } from "@/lib/settings/current_locale";
 
 // The inbox kit: one workspace (filters, thread list, thread pane, contact panel, bulk actions) that every
 // channel screen configures — Conversations (all), SMS, WhatsApp, Instagram DM, Messenger, Comment Inbox —
@@ -157,6 +160,13 @@ export function useConversationActions({ projectId, me, membersById, patchLocal,
 
 const MENTION = /@([\p{L}][\p{L}'-]*)/gu;
 
+// Files on a text need a number with MMS: the one the customer texted, or the default sender.
+function smsTakesMedia(connections, conversation, messages) {
+  const live = connections.filter((c) => c.channel === "sms");
+  const connection = live.find((c) => c.id === conversation.connectionId) || live[0];
+  return lineTakesMedia(smsLine(connection, messages.findLast((m) => m.direction === "inbound")?.to));
+}
+
 // Thread pane: header, window strip, messages, composer — with replies through the reply route.
 export function ThreadPane({
   projectId,
@@ -166,6 +176,7 @@ export function ThreadPane({
   membersById,
   me,
   savedReplies,
+  connections = [],
   now,
   canReply,
   onAction,
@@ -181,6 +192,7 @@ export function ThreadPane({
   const [confirmDelete, setConfirmDelete] = useState(null);
   const unread = conversation.unreadCount;
   const markedRef = useRef("");
+  const filesAllowed = canAttach(conversation.channel) && (conversation.channel !== "sms" || smsTakesMedia(connections, conversation, messages));
 
   // Reading a thread clears its unread count — once per (thread, count) so a failed write never loops.
   useEffect(() => {
@@ -203,6 +215,7 @@ export function ThreadPane({
       attachments: input.attachments || [],
       status: "queued",
       sentAt: new Date().toISOString(),
+      sentTo: input.to,
       pending: true,
     };
     setMessages((prev) => [...prev, optimistic]);
@@ -217,6 +230,7 @@ export function ThreadPane({
     if (res.data.conversation) onConversation?.(normalizeConversation(res.data.conversation));
     onPreview?.(saved);
     if (saved.status === "failed") toast.error(saved.error || "The message wasn't sent.");
+    else if (saved.fileError) toast.error(saved.fileError);
     return true;
   };
 
@@ -288,14 +302,16 @@ export function ThreadPane({
       ) : null}
       <WindowStrip conversation={conversation} name={name} now={now} />
       <MessageList
+        projectId={projectId}
         messages={messages}
         loading={loading}
         conversation={conversation}
+        contact={contact}
         contactName={name}
         membersById={membersById}
         now={now}
         canReply={canReply}
-        onRetry={(m) => sendReply({ body: m.body, attachments: m.attachments })}
+        onRetry={(m) => sendReply(m.template ? { templateId: m.template.id, templateVariables: m.template.variables } : { body: m.body, attachments: m.attachments, to: m.sentTo })}
         onCommentAction={commentAction}
       />
       <Composer
@@ -304,9 +320,12 @@ export function ThreadPane({
         contact={contact}
         name={name}
         me={me}
+        messages={messages}
+        loading={loading}
         savedReplies={savedReplies}
         now={now}
         canReply={canReply}
+        allowAttachments={filesAllowed}
         onReply={sendReply}
         onNote={sendNote}
         onComment={(action, body) => runComment(action, body)}
@@ -405,7 +424,7 @@ function BulkBar({ count, members, onAction, onClear, busy }) {
           <Button type="button" variant="outline" size="sm" disabled={busy} className={cn("h-7 text-xs", OUTLINE)}>Assign</Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className={cn("w-52", MENU)}>
-          <DropdownMenuItem className={ITEM} onSelect={() => onAction("auto_assign")}>Auto-assign by rules</DropdownMenuItem>
+          {HAS_ROUTING_RULES ? <DropdownMenuItem className={ITEM} onSelect={() => onAction("auto_assign")}>Auto-assign by rules</DropdownMenuItem> : null}
           {members.map((m) => (
             <DropdownMenuItem key={m.userId} className={ITEM} onSelect={() => onAction("assign", m.userId)}>{m.name || m.email}</DropdownMenuItem>
           ))}
@@ -460,8 +479,9 @@ const SOURCE_OPTIONS = [
  * A configured inbox screen.
  *   channels   which channels it shows (null = every channel, with a channel filter)
  *   kind       "dm" | "comment" | null — comment inboxes get post context, source + post filters
+ *   actions, tabs, emptyAction   extra header buttons, a tab strip under the header, a button on the empty state
  */
-export function InboxWorkspace({ title, description, channels = null, kind = null, emptyTitle, emptyDescription }) {
+export function InboxWorkspace({ title, description, channels = null, kind = null, emptyTitle, emptyDescription, emptyAction = null, actions = null, tabs = null }) {
   const { projectId } = useProject();
   const canReply = useCan("campaign.inbox.reply");
   const { recordId, openRecord, openRecordInTab, closeRecord } = useWorkspaceUrl();
@@ -563,10 +583,10 @@ export function InboxWorkspace({ title, description, channels = null, kind = nul
       ? answered.reduce((sum, c) => sum + Math.max(0, new Date(c.firstResponseAt) - new Date(c.createdAt)), 0) / answered.length
       : null;
     return [
-      { label: "Open", value: active.length.toLocaleString("en-US"), footer: `${scoped.filter((c) => c.unreadCount > 0).length} unread` },
-      { label: "Unassigned", value: active.filter((c) => !c.assigneeId).length.toLocaleString("en-US") },
-      { label: "SLA overdue", value: active.filter((c) => slaState(c, now).state === "overdue").length.toLocaleString("en-US") },
-      { label: "Avg first reply · 7d", value: avg == null ? "—" : formatDuration(avg) },
+      { label: "Open", value: shown().number(active.length), footer: `${scoped.filter((c) => c.unreadCount > 0).length} unread` },
+      { label: "Unassigned", value: shown().number(active.filter((c) => !c.assigneeId).length) },
+      { label: "SLA overdue", value: shown().number(active.filter((c) => slaState(c, now).state === "overdue").length) },
+      { label: "Avg first reply · 7d", value: avg == null ? "—" : statValue(formatDuration(avg)) },
     ];
   }, [scoped, now]);
 
@@ -624,7 +644,7 @@ export function InboxWorkspace({ title, description, channels = null, kind = nul
           </label>
         ) : (
           <span className="text-xs font-medium text-text-secondary">
-            {visible.length.toLocaleString("en-US")} conversation{visible.length === 1 ? "" : "s"}
+            {shown().number(visible.length)} conversation{visible.length === 1 ? "" : "s"}
           </span>
         )}
         <div className="flex items-center gap-1">
@@ -689,11 +709,15 @@ export function InboxWorkspace({ title, description, channels = null, kind = nul
         title={title}
         description={description}
         actions={
-          <Button variant="outline" className={OUTLINE} onClick={() => setRepliesOpen(true)}>
-            <Zap className="h-4 w-4" /> Saved replies
-          </Button>
+          <>
+            <Button variant="outline" className={OUTLINE} onClick={() => setRepliesOpen(true)}>
+              <Zap className="h-4 w-4" /> Saved replies
+            </Button>
+            {actions}
+          </>
         }
       />
+      {tabs}
 
       <StatsBar stats={stats} columns={4} />
 
@@ -715,7 +739,7 @@ export function InboxWorkspace({ title, description, channels = null, kind = nul
         </div>
       ) : !scoped.length ? (
         <div className="rounded-xl border border-border bg-surface-subtle">
-          <EmptyState icon={MessagesSquare} title={emptyTitle} description={data.failed ? "Couldn't load conversations — check your connection and refresh." : emptyDescription} />
+          <EmptyState icon={MessagesSquare} title={emptyTitle} description={data.failed ? "Couldn't load conversations — check your connection and refresh." : emptyDescription} action={data.failed ? null : emptyAction} />
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:h-[calc(100dvh-15rem)] lg:min-h-[560px] lg:grid-cols-[340px_minmax(0,1fr)] 2xl:grid-cols-[340px_minmax(0,1fr)_300px]">
@@ -730,6 +754,7 @@ export function InboxWorkspace({ title, description, channels = null, kind = nul
               membersById={membersById}
               me={me}
               savedReplies={data.savedReplies}
+              connections={data.connections}
               now={now}
               canReply={canReply}
               onAction={act}

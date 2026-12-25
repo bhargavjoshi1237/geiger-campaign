@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 
 import { listLists } from "@/lib/supabase/lists";
 import { listCampaigns } from "@/lib/supabase/campaigns";
+import { listForms } from "@/lib/supabase/forms";
+import { listMessageTemplates } from "@/lib/supabase/message_templates";
 import { listConnections } from "@/lib/supabase/channel_connections";
 import { listCustomFields } from "@/lib/supabase/custom_fields";
 import { listTags } from "@/lib/supabase/tags";
@@ -18,6 +20,8 @@ const EMPTY = {
   loadedAt: 0,
   lists: [],
   campaigns: [],
+  forms: [],
+  templates: [],
   connections: [],
   customFields: [],
   tags: [],
@@ -45,7 +49,9 @@ export function useAutomationRefs(projectId) {
       listConditionSets(projectId),
       listGoals(projectId),
       listTrackedEvents(projectId, { since, limit: 2000 }),
-    ]).then(([lists, campaigns, connections, customFields, tags, members, conditionSets, goals, recentEvents]) => {
+      listForms(projectId),
+      listMessageTemplates(projectId),
+    ]).then(([lists, campaigns, connections, customFields, tags, members, conditionSets, goals, recentEvents, forms, templates]) => {
       if (!alive) return;
       setState({
         loaded: true,
@@ -59,6 +65,8 @@ export function useAutomationRefs(projectId) {
         conditionSets: conditionSets ?? [],
         goals: goals ?? [],
         recentEvents: recentEvents ?? [],
+        forms: forms ?? [],
+        templates: templates ?? [],
       });
     });
     return () => {

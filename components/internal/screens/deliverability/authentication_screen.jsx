@@ -7,6 +7,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import {
@@ -151,6 +152,7 @@ function AuthenticationEditor({ domain, canManage, verifying, onBack, onVerify, 
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={domain.domain}
       status={health}
@@ -315,7 +317,10 @@ export function AuthenticationScreen() {
 
   const handleDelete = async (d) => {
     setDeleteTarget(null);
-    if (d.id === recordId) closeRecord();
+    if (d.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     await remove(d);
   };
 

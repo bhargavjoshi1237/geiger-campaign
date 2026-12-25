@@ -247,6 +247,9 @@ function RecordConsentDialog({ open, onOpenChange, onRecord }) {
   );
 }
 
+// These reach the person in their browser, so there is no address to show.
+const ON_SITE_CHANNELS = new Set(["push", "in_app"]);
+
 const proofSummary = (proof) => {
   if (!proof || typeof proof !== "object") return "—";
   const parts = [proof.method, proof.file_name, proof.form_id && `form ${proof.form_id}`, proof.message_id && `message ${proof.message_id}`, proof.note].filter(Boolean);
@@ -255,8 +258,36 @@ const proofSummary = (proof) => {
 
 const CHANNEL_LABEL = Object.fromEntries(CONSENT_CHANNELS.map((c) => [c.key, c.label]));
 
+// Readable titles for the events Campaign records itself; other events keep the name they were sent with.
+const EVENT_TITLES = {
+  tag_added: "Tag added",
+  tag_removed: "Tag removed",
+  list_joined: "Joined a list",
+  list_left: "Left a list",
+  unsubscribed: "Unsubscribed",
+  form_submitted: "Submitted a form",
+  page_viewed: "Viewed a page",
+  order_completed: "Placed an order",
+  cart_abandoned: "Abandoned a cart",
+  product_viewed: "Viewed a product",
+};
+// The delivery and contact rows already show these.
+const SHOWN_ELSEWHERE = new Set(["contact_created", "email_opened", "email_clicked"]);
+const ID_VALUE = /^[0-9a-f]{8}-[0-9a-f]{4}-/i;
+
+function eventDetail(event, listName) {
+  if (event.url) return event.url;
+  return Object.entries(event.properties || {})
+    .map(([key, value]) => (key === "list_id" ? ["list", listName(value)] : [key.replace(/_/g, " "), typeof value === "object" ? JSON.stringify(value) : value]))
+    .filter(([, value]) => value !== null && value !== undefined && value !== "" && !ID_VALUE.test(String(value)))
+    .slice(0, 2)
+    .map(([key, value]) => `${key}: ${value}`)
+    .join(" · ");
+}
+
 // Deliveries, opens/clicks, tracked events and consent changes merged into one newest-first feed.
-function buildTimeline({ contact, deliveries, events, consents }) {
+function buildTimeline({ contact, deliveries, events, consents, lists }) {
+  const listName = (id) => lists.find((l) => l.id === id)?.name || null;
   const items = [];
   for (const d of deliveries) {
     const subject = d.subject || `${CHANNEL_LABEL[d.channel] || d.channel} message`;
@@ -265,8 +296,9 @@ function buildTimeline({ contact, deliveries, events, consents }) {
     if (d.clickedAt) items.push({ id: `c-${d.id}`, at: d.clickedAt, icon: MousePointerClick, title: `Clicked a link in: ${subject}`, meta: d.clickCount > 1 ? `${d.clickCount} clicks` : "" });
   }
   for (const e of events) {
-    const detail = e.url || Object.entries(e.properties || {}).slice(0, 2).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ");
-    items.push({ id: `e-${e.id}`, at: e.occurredAt, icon: Zap, title: e.name, meta: [e.source, detail, e.revenue ? `${e.revenue} ${e.currency || ""}`.trim() : ""].filter(Boolean).join(" · "), mono: true });
+    if (SHOWN_ELSEWHERE.has(e.name)) continue;
+    const from = e.source === "system" ? "" : e.source;
+    items.push({ id: `e-${e.id}`, at: e.occurredAt, icon: Zap, title: EVENT_TITLES[e.name] || e.name, meta: [from, eventDetail(e, listName), e.revenue ? `${e.revenue} ${e.currency || ""}`.trim() : ""].filter(Boolean).join(" · "), mono: !EVENT_TITLES[e.name] });
   }
   for (const c of consents) {
     items.push({ id: `k-${c.id}`, at: c.capturedAt, icon: ShieldCheck, title: `${CONSENT_STATUS_MAP[c.status]?.label || c.status} · ${CHANNEL_LABEL[c.channel] || c.channel}`, meta: c.source });
@@ -305,8 +337,8 @@ export function ContactDetail({ contactId, projectId, catalog, onBack, onChanged
 
   const contact = data.contact;
   const timeline = useMemo(
-    () => (contact ? buildTimeline({ contact, deliveries: data.deliveries, events: data.events, consents: data.consents }) : []),
-    [contact, data.deliveries, data.events, data.consents],
+    () => (contact ? buildTimeline({ contact, deliveries: data.deliveries, events: data.events, consents: data.consents, lists: catalog.lists }) : []),
+    [contact, data.deliveries, data.events, data.consents, catalog.lists],
   );
   const latestConsent = useMemo(() => latestConsentByChannel(data.consents || []), [data.consents]);
 
@@ -440,11 +472,12 @@ export function ContactDetail({ contactId, projectId, catalog, onBack, onChanged
   const band = bandFor(contact.leadScore);
   const memberByList = Object.fromEntries(data.memberships.map((m) => [m.listId, m]));
 
-  const consentRows = CONSENT_CHANNELS.map((c) => ({ ...c, latest: latestConsent[c.key] || null, address: addressFor(contact, c.key) }));
+  const consentRows = CONSENT_CHANNELS.map((c) => ({ ...c, latest: latestConsent[c.key] || null, address: ON_SITE_CHANNELS.has(c.key) ? "On your website" : addressFor(contact, c.key) }));
 
   return (
     <>
       <EditorShell
+        dirty={dirty}
         back={{ label: "Contacts", onClick: onBack }}
         title={contact.name}
         status={contact.status}

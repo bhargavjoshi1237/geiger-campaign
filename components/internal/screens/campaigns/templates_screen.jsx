@@ -9,6 +9,7 @@ import FilterDropdown from "@/components/internal/screens/overview/filter_dropdo
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import {
   createEmailTemplate,
   listEmailTemplates,
@@ -175,6 +176,7 @@ function TemplateEditor({ record, brand, canEdit, onBack, onSave, onDelete, onUs
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput value={draft.name} onChange={(e) => set("name")(e.target.value)} aria-label="Template name" placeholder="Untitled template" disabled={!canEdit} className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl" />
@@ -410,7 +412,10 @@ export function TemplatesScreen() {
   const handleDelete = async (t) => {
     setDeleteTarget(null);
     setTemplates((p) => p.filter((x) => x.id !== t.id));
-    if (t.id === recordId) closeRecord();
+    if (t.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteEmailTemplate(t.id);
     if (!ok) {
       setTemplates((p) => [t, ...p]);

@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
 import {
   Button,
   EditorSectionHeader,
@@ -413,6 +414,7 @@ export function EditorSections({
  * every editor in the app shares — the event edit page is the reference, so its
  * frame (pinned header, nav and body scrolling in place) is the default here.
  * Pass fullHeight={false} for an editor that should scroll with the page.
+ * With `dirty`, leaving asks first; onSave (resolving truthy once saved) adds "Save and leave" to that question.
  */
 export function EditorShell({
   back,
@@ -424,10 +426,14 @@ export function EditorShell({
   actions,
   beforeBody,
   after,
+  dirty = false,
+  unsavedDescription,
+  onSave,
   fullHeight = true,
   className,
   ...sectionsProps
 }) {
+  const { guard, dialog } = useUnsavedChanges(dirty, { description: unsavedDescription, onSave });
   return (
     <MainScreenWrapper
       className={cn(
@@ -437,7 +443,7 @@ export function EditorShell({
       )}
     >
       <EditorHeader
-        back={back}
+        back={back ? { ...back, onClick: () => guard(back.onClick) } : back}
         title={title}
         status={status}
         statusMap={statusMap}
@@ -454,6 +460,7 @@ export function EditorShell({
       <EditorSections fullHeight={fullHeight} {...sectionsProps} />
 
       {after}
+      {dialog}
     </MainScreenWrapper>
   );
 }

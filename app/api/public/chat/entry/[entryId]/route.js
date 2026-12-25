@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { clientIp } from "@/lib/acquisition/server/request";
+import { overLimit } from "@/lib/acquisition/server/throttle";
 import { adminClient } from "@/lib/supabase/admin";
 import { recordEvent } from "@/lib/events/record";
 
@@ -31,6 +33,8 @@ export async function GET(request, { params }) {
   if (target.protocol !== "https:" || !ALLOWED_HOSTS.has(target.hostname)) return notActive();
 
   const via = new URL(request.url).searchParams.get("via") === "qr" ? "qr" : "link";
+  // Over the limit the visitor still reaches the chat; the visit just isn't counted.
+  if (overLimit(`chat_entry:${clientIp(request) || "unknown"}`, { limit: 60, windowMs: 60_000 })) return NextResponse.redirect(target.toString(), 302);
   await db.rpc("chat_bump_entry", { p_id: entry.id, p_field: via === "qr" ? "scans" : "clicks" });
   await recordEvent(db, {
     projectId: entry.project_id,

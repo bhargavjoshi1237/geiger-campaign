@@ -3,7 +3,6 @@
 import React, { useState } from "react";
 import { ArrowDown, ArrowUp, Copy, Plus, Trash2 } from "lucide-react";
 import {
-  Badge,
   Button,
   DropdownMenu,
   DropdownMenuContent,
@@ -60,9 +59,9 @@ function FieldEditor({ field, fields, onChange, disabled }) {
   };
 
   return (
-    <div className="grid gap-4 border-t border-border px-4 py-4 sm:grid-cols-2">
+    <div className="grid gap-4 border-t border-border px-4 py-4 @md:grid-cols-2">
       {field.type !== "hidden" ? (
-        <Field label={field.type === "consent" ? "Consent statement" : "Label"} htmlFor={`${idp}-label`} className={field.type === "consent" ? "sm:col-span-2" : undefined}>
+        <Field label={field.type === "consent" ? "Consent statement" : "Label"} htmlFor={`${idp}-label`} className={field.type === "consent" ? "@md:col-span-2" : undefined}>
           {field.type === "consent" ? (
             <Textarea id={`${idp}-label`} rows={2} value={field.label} onChange={(e) => setLabel(e.target.value)} disabled={disabled} />
           ) : (
@@ -107,7 +106,7 @@ function FieldEditor({ field, fields, onChange, disabled }) {
       ) : null}
 
       {field.type === "select" ? (
-        <Field label="Options" htmlFor={`${idp}-opts`} hint="One per line." className="sm:col-span-2">
+        <Field label="Options" htmlFor={`${idp}-opts`} hint="One per line." className="@md:col-span-2">
           <Textarea
             id={`${idp}-opts`}
             rows={4}
@@ -120,7 +119,7 @@ function FieldEditor({ field, fields, onChange, disabled }) {
       ) : null}
 
       {field.type === "consent" ? (
-        <Field label="Channel" hint="Checking the box writes an opt-in for this channel to the consent ledger.">
+        <Field label="Channel" hint="Ticking the box records that they agreed to hear from you there.">
           <Select value={field.channel || "email"} onValueChange={set("channel")} disabled={disabled}>
             <SelectTrigger className="w-full">
               <SelectValue />
@@ -170,13 +169,13 @@ function FieldEditor({ field, fields, onChange, disabled }) {
       ) : null}
 
       {field.type !== "hidden" ? (
-        <Field label="Help text" htmlFor={`${idp}-help`} className="sm:col-span-2">
+        <Field label="Help text" htmlFor={`${idp}-help`} className="@md:col-span-2">
           <Input id={`${idp}-help`} value={field.helpText} onChange={(e) => set("helpText")(e.target.value)} disabled={disabled} placeholder="Optional line under the field" />
         </Field>
       ) : null}
 
       {field.type !== "hidden" ? (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-card px-3 py-2.5 sm:col-span-2">
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-card px-3 py-2.5 @md:col-span-2">
           <div>
             <p className="text-sm font-medium text-foreground">Required</p>
             <p className="text-xs text-text-secondary">{field.type === "consent" ? "Visitors must tick it to submit." : "Visitors can't submit without it."}</p>
@@ -223,20 +222,19 @@ export function FormFieldBuilder({ fields, onChange, disabled = false }) {
       {fields.map((field, index) => {
         const open = openId === field.id;
         return (
-          <div key={field.id} className={cn("rounded-xl border bg-surface-subtle", open ? "border-border-strong" : "border-border")}>
+          <div key={field.id} className={cn("@container rounded-xl border bg-surface-subtle", open ? "border-border-strong" : "border-border")}>
             <div className="flex items-center gap-3 px-4 py-3">
               <button
                 type="button"
                 onClick={() => setOpenId(open ? null : field.id)}
                 aria-expanded={open}
-                className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none"
+                className="min-w-0 flex-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <Badge variant="neutral" className="shrink-0">
+                <span className="block truncate text-sm font-medium text-foreground">{field.label || field.key}</span>
+                <span className="block truncate text-xs text-text-secondary">
                   {FIELD_TYPE_LABEL[field.type] || field.type}
-                </Badge>
-                <span className="min-w-0 truncate text-sm font-medium text-foreground">{field.label || field.key}</span>
-                <span className="hidden shrink-0 font-mono text-xs text-text-tertiary sm:inline">{field.type === "consent" ? field.channel : field.key}</span>
-                {field.required ? <span className="shrink-0 text-xs text-text-secondary">Required</span> : null}
+                  {field.required ? " · Required" : ""} · <span className="font-mono">{field.type === "consent" ? field.channel : field.key}</span>
+                </span>
               </button>
               {!disabled ? (
                 <div className="flex shrink-0 items-center gap-0.5">

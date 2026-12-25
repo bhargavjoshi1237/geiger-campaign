@@ -55,6 +55,7 @@ import {
   useNow,
 } from "./ads_kit";
 import { ACCOUNT_STATUS_MAP, DELIVERY_STATUS_MAP, RULE_STATUS_MAP, formatDateTime, formatMoney, formatNumber, formatPercent, timeAgo } from "./constants";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const LEVEL_OPTIONS = [
   { value: "campaign", label: "Campaigns" },
@@ -246,7 +247,7 @@ function ConnectDialog({ open, onOpenChange, oauthReady, projectId, onManual }) 
           <DialogDescription>
             {oauthReady
               ? "Log in with Facebook to grant ads, lead and page access, or paste a system user token."
-              : "Meta login isn't configured on this deployment (META_APP_ID / META_APP_SECRET). Use a system user token instead."}
+              : "Facebook login isn't switched on yet. Use a system user token instead."}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-2">
@@ -352,7 +353,7 @@ export function AdCampaignsScreen() {
     const active = campaigns.filter((c) => c.effectiveStatus === "ACTIVE").length;
     const money = (v) => (currency ? formatMoney(v, currency) : "—");
     return [
-      { label: "Spend", value: campaigns.length ? (currencies.size > 1 ? "Mixed" : money(spend)) : "—", footer: currencies.size > 1 ? "Pick one account to total spend" : "Last 7 days" },
+      { label: "Spend", value: campaigns.length ? (currencies.size > 1 ? "Mixed" : statValue(money(spend))) : "—", footer: currencies.size > 1 ? "Pick one account to total spend" : "Last 7 days" },
       { label: "Leads", value: formatNumber(leads), footer: leads && currency ? `${money(spend / leads)} per lead` : "No leads yet" },
       { label: "Conversations started", value: formatNumber(conversations), footer: conversations && currency ? `${money(spend / conversations)} per conversation` : "Messaging ads" },
       { label: "Active campaigns", value: formatNumber(active), footer: captured ? `Updated ${timeAgo(captured, now)}` : "Not synced yet" },

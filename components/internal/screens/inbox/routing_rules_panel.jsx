@@ -31,6 +31,7 @@ import { createAssignmentRule, softDeleteAssignmentRule, updateAssignmentRule } 
 import { RULE_FIELDS, RULE_OPERATORS, ROUTING_STRATEGIES } from "@/lib/inbox/routing";
 import { formatListTime } from "@/lib/inbox/format";
 import { CHANNEL_OPTIONS, KIND_LABEL, PRIORITY_OPTIONS, channelMeta, initials } from "./constants";
+import { shown } from "@/lib/settings/current_locale";
 
 // Routing rules: the first active rule (top to bottom) that matches a new conversation assigns it by
 // round robin or least busy; manual rules park it in the unassigned queue.
@@ -326,7 +327,7 @@ export function RoutingRulesPanel({ projectId, rules, setRules, members, members
       align: "right",
       render: (r) => (
         <div className="text-right">
-          <p className="tabular-nums text-foreground">{r.assignedCount.toLocaleString("en-US")}</p>
+          <p className="tabular-nums text-foreground">{shown().number(r.assignedCount)}</p>
           <p className="text-[11px] text-text-tertiary">{r.lastAssignedAt ? formatListTime(r.lastAssignedAt, now) : "Not yet"}</p>
         </div>
       ),

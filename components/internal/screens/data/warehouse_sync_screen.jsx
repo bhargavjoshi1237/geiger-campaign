@@ -8,16 +8,19 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { apiPost } from "@/lib/api/client";
-import { listSyncRuns, listWarehouseSyncs, normalizeSyncRun, normalizeWarehouseSync, softDeleteWarehouseSync, updateWarehouseSync } from "@/lib/supabase/warehouse_syncs";
+import { countSyncRuns, listSyncRuns, listWarehouseSyncs, normalizeSyncRun, normalizeWarehouseSync, softDeleteWarehouseSync, updateWarehouseSync } from "@/lib/supabase/warehouse_syncs";
 import { DEFAULT_BATCH_SIZE, EXPORT_FORMATS, MAX_BATCH_SIZE, SYNC_DESTINATIONS, SYNC_SCHEDULES, SYNC_SOURCES, syncDestination, syncSource } from "@/lib/data/sync_catalog";
 import { destinationUrlError } from "@/lib/webhooks/urls";
 import { SecretDialog } from "@/components/internal/screens/integrations/shared/secret_dialog";
 import { SignatureDocs } from "@/components/internal/screens/integrations/shared/signature_docs";
 import { CodeBlock } from "./shared/code_block";
-import { DANGER_BUTTON, DANGER_ICON_BUTTON, formatDateTime, formatNumber, OUTLINE_BUTTON, relativeTime } from "./shared/format";
+import { useDataFormat } from "./shared/use_data_format";
+import { missingField, WarehouseConnection, WarehouseFields, WarehouseSteps } from "./shared/warehouse_connection";
+import { DANGER_BUTTON, DANGER_ICON_BUTTON, OUTLINE_BUTTON } from "./shared/format";
 import {
   ActionMenu,
   Badge,
@@ -68,7 +71,14 @@ const TRIGGER_LABEL = { manual: "Run now", schedule: "Schedule", download: "Down
 const stateOf = (s) => (s.status === "paused" ? "paused" : s.lastStatus === "failed" ? "failing" : "active");
 const scheduleLabel = (v) => SYNC_SCHEDULES.find((s) => s.value === v)?.label || v;
 
-const DESTINATION_FILTER_OPTIONS = [{ value: "all", label: "All destinations" }, ...SYNC_DESTINATIONS.filter((d) => d.supported).map((d) => ({ value: d.value, label: d.label }))];
+// Where a sync writes, in one line.
+function placeOf(sync) {
+  if (sync.destination === "webhook") return sync.config.url;
+  if (sync.destination === "download") return `${(sync.config.format || "csv").toUpperCase()} file`;
+  return syncDestination(sync.destination).describe?.(sync.config) || syncDestination(sync.destination).label;
+}
+
+const DESTINATION_FILTER_OPTIONS = [{ value: "all", label: "All destinations" }, ...SYNC_DESTINATIONS.map((d) => ({ value: d.value, label: d.label }))];
 const STATUS_FILTER_OPTIONS = [{ value: "all", label: "All statuses" }, ...Object.entries(STATUS_MAP).map(([value, m]) => ({ value, label: m.label }))];
 
 const SYNC_NAV = [
@@ -98,33 +108,35 @@ async function downloadExport(projectId, sync, format) {
   return { ok: true };
 }
 
-const EMPTY_FORM = { name: "", source: "contacts", destination: "webhook", url: "", schedule: "daily", batchSize: String(DEFAULT_BATCH_SIZE), format: "csv" };
+const EMPTY_FORM = { name: "", source: "contacts", destination: "webhook", url: "", schedule: "daily", batchSize: String(DEFAULT_BATCH_SIZE), format: "csv", connection: { config: {}, credentials: {} } };
 
 function CreateSyncDialog({ open, onOpenChange, onCreate }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [submitting, setSubmitting] = useState(false);
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
   const isWebhook = form.destination === "webhook";
+  const destination = syncDestination(form.destination);
+  const isWarehouse = Boolean(destination.fields);
 
   const submit = async () => {
     if (!form.name.trim()) {
       toast.error("Give the sync a name.");
       return;
     }
-    if (isWebhook) {
-      const urlError = destinationUrlError(form.url);
-      if (urlError) {
-        toast.error(urlError);
-        return;
-      }
+    const problem = isWebhook ? destinationUrlError(form.url, { allowHttp: false }) : isWarehouse ? missingField(destination, form.connection) : "";
+    if (problem) {
+      toast.error(problem);
+      return;
     }
     setSubmitting(true);
     const ok = await onCreate({
       name: form.name.trim(),
       source: form.source,
       destination: form.destination,
-      schedule: isWebhook ? form.schedule : "manual",
-      config: isWebhook ? { url: form.url.trim(), batchSize: Number(form.batchSize) || DEFAULT_BATCH_SIZE } : { format: form.format },
+      schedule: form.destination === "download" ? "manual" : form.schedule,
+      ...(isWarehouse
+        ? form.connection
+        : { config: isWebhook ? { url: form.url.trim(), batchSize: Number(form.batchSize) || DEFAULT_BATCH_SIZE } : { format: form.format } }),
     });
     setSubmitting(false);
     if (ok) {
@@ -135,10 +147,10 @@ function CreateSyncDialog({ open, onOpenChange, onCreate }) {
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) setForm(EMPTY_FORM); onOpenChange(o); }}>
-      <DialogContent>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>New sync</DialogTitle>
-          <DialogDescription>Send a table to your own pipeline, or export it as a file.</DialogDescription>
+          <DialogDescription>Send a table to your warehouse or your own endpoint, or export it as a file.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
           <Field label="Name" htmlFor="s-name">
@@ -151,20 +163,26 @@ function CreateSyncDialog({ open, onOpenChange, onCreate }) {
                 <SelectContent>{SYNC_SOURCES.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
               </Select>
             </Field>
-            <Field label="Destination" hint={syncDestination(form.destination).description}>
-              <Select value={form.destination} onValueChange={set("destination")}>
+            <Field label="Destination" hint={destination.description}>
+              <Select value={form.destination} onValueChange={(v) => setForm((f) => ({ ...f, destination: v, connection: EMPTY_FORM.connection }))}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {SYNC_DESTINATIONS.map((d) => (
-                    <SelectItem key={d.value} value={d.value} disabled={!d.supported}>
-                      {d.label}{d.supported ? "" : " · not available yet"}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
+                <SelectContent>{SYNC_DESTINATIONS.map((d) => <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>)}</SelectContent>
               </Select>
             </Field>
           </div>
-          {isWebhook ? (
+          {isWarehouse ? (
+            <>
+              <WarehouseSteps destination={destination} />
+              <WarehouseFields destination={destination} source={form.source} values={form.connection} onChange={set("connection")} disabled={submitting} />
+              <p className="text-xs text-text-secondary">{destination.result} Keys are stored encrypted and never shown again.</p>
+              <Field label="Schedule" className="sm:max-w-[50%]">
+                <Select value={form.schedule} onValueChange={set("schedule")}>
+                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>{SYNC_SCHEDULES.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
+                </Select>
+              </Field>
+            </>
+          ) : isWebhook ? (
             <>
               <Field label="Endpoint URL" htmlFor="s-url" hint="Receives signed POSTs of JSON batches.">
                 <Input id="s-url" value={form.url} onChange={(e) => set("url")(e.target.value)} placeholder="https://loader.example.com/geiger" className="font-mono text-sm" />
@@ -194,7 +212,7 @@ function CreateSyncDialog({ open, onOpenChange, onCreate }) {
           <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={submit} disabled={!form.name.trim() || submitting}>
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-            Create sync
+            {isWarehouse ? (submitting ? "Trying the connection…" : "Test and create") : "Create sync"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -204,28 +222,29 @@ function CreateSyncDialog({ open, onOpenChange, onCreate }) {
 
 const toDraft = (s) => ({ name: s.name, schedule: s.schedule, url: s.config.url || "", batchSize: String(s.config.batchSize || DEFAULT_BATCH_SIZE), format: s.config.format || "csv" });
 
-function SyncEditor({ record: sync, canEdit, runs, runsLoading, busy, onBack, onSave, onRun, onDownload, onRotate, onResetCursor, onDelete }) {
+function SyncEditor({ record: sync, projectId, canEdit, runs, runsLoading, busy, sent, onBack, onSave, onRun, onDownload, onRotate, onResetCursor, onDelete, onConnection }) {
+  const { count: formatNumber, formatDateTime, relativeTime } = useDataFormat();
+  const [openedAt] = useState(() => Date.now());
   const [draft, setDraft] = useState(() => toDraft(sync));
   const [saving, setSaving] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
   const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(sync));
+  const destination = syncDestination(sync.destination);
   const isWebhook = sync.destination === "webhook";
+  const isDownload = sync.destination === "download";
 
   const save = async () => {
     if (isWebhook) {
-      const urlError = destinationUrlError(draft.url);
+      const urlError = destinationUrlError(draft.url, { allowHttp: false });
       if (urlError) {
         toast.error(urlError);
         return;
       }
     }
     const patch = { name: draft.name.trim() || "Untitled sync" };
-    if (isWebhook) {
-      patch.config = { ...sync.config, url: draft.url.trim(), batchSize: Math.min(MAX_BATCH_SIZE, Math.max(1, Number(draft.batchSize) || DEFAULT_BATCH_SIZE)) };
-      if (draft.schedule !== sync.schedule) patch.schedule = draft.schedule;
-    } else {
-      patch.config = { ...sync.config, format: draft.format };
-    }
+    if (isWebhook) patch.config = { ...sync.config, url: draft.url.trim(), batchSize: Math.min(MAX_BATCH_SIZE, Math.max(1, Number(draft.batchSize) || DEFAULT_BATCH_SIZE)) };
+    if (isDownload) patch.config = { ...sync.config, format: draft.format };
+    else if (draft.schedule !== sync.schedule) patch.schedule = draft.schedule;
     setSaving(true);
     const saved = await onSave(sync.id, patch);
     setSaving(false);
@@ -242,13 +261,14 @@ function SyncEditor({ record: sync, canEdit, runs, runsLoading, busy, onBack, on
     { key: "started", header: "Started", className: "whitespace-nowrap text-muted-foreground", render: (r) => formatDateTime(r.startedAt) },
     { key: "trigger", header: "Trigger", className: "text-muted-foreground", render: (r) => TRIGGER_LABEL[r.trigger] || r.trigger },
     { key: "status", header: "Status", render: (r) => <StatusPill status={r.status} map={RUN_STATUS_MAP} /> },
-    { key: "rows", header: "Rows", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => formatNumber(r.rowCount) },
+    { key: "rows", header: "Rows", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => (r.cutOff ? `First ${formatNumber(r.rowCount)}` : formatNumber(r.rowCount)) },
     { key: "duration", header: "Duration", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => (r.finishedAt ? `${Math.max(0, Math.round((Date.parse(r.finishedAt) - Date.parse(r.startedAt)) / 1000))}s` : "—") },
     { key: "error", header: "Error", className: "max-w-[280px] truncate text-red-600 dark:text-red-400", render: (r) => r.error || "" },
   ];
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={<InlineTitleInput value={draft.name} onChange={(e) => set("name")(e.target.value)} disabled={!canEdit} aria-label="Sync name" placeholder="Untitled sync" className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl" />}
       status={stateOf(sync)}
@@ -256,8 +276,8 @@ function SyncEditor({ record: sync, canEdit, runs, runsLoading, busy, onBack, on
       badges={
         <>
           <Badge variant="neutral">{syncSource(sync.source).label}</Badge>
-          <Badge variant="info">{syncDestination(sync.destination).label}</Badge>
-          <span className="text-xs text-text-tertiary">{formatNumber(sync.rowsSynced)} rows synced · last run {relativeTime(sync.lastRunAt)}</span>
+          <Badge variant="info">{destination.label}</Badge>
+          <span className="text-xs text-text-tertiary">{formatNumber(sync.rowsSynced)} rows sent · last run: {relativeTime(sync.lastRunAt)}</span>
         </>
       }
       actions={
@@ -266,9 +286,9 @@ function SyncEditor({ record: sync, canEdit, runs, runsLoading, busy, onBack, on
             <Button variant="ghost" size="icon" aria-label="Delete sync" className={DANGER_ICON_BUTTON} onClick={() => onDelete(sync)}>
               <Trash2 className="h-4 w-4" />
             </Button>
-            {isWebhook ? (
+            {!isDownload ? (
               <Button variant="outline" className={OUTLINE_BUTTON} disabled={busy || sync.status === "paused"} onClick={() => onRun(sync)}>
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Run now
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} {busy && sent ? `${formatNumber(sent)} rows sent` : "Run now"}
               </Button>
             ) : (
               <Button variant="outline" className={OUTLINE_BUTTON} disabled={busy} onClick={() => onDownload(sync, draft.format)}>
@@ -296,8 +316,8 @@ function SyncEditor({ record: sync, canEdit, runs, runsLoading, busy, onBack, on
                 <Field label="Data" hint="Fixed once created — make a new sync for other data.">
                   <div className="rounded-md border border-border bg-background px-3 py-2 text-sm text-muted-foreground">{syncSource(sync.source).label}</div>
                 </Field>
-                {isWebhook ? (
-                  <Field label="Schedule" hint="Scheduled runs push everything changed since the last run.">
+                {!isDownload ? (
+                  <Field label="Schedule" hint="Scheduled runs send everything changed since the last run. Due syncs start once an hour.">
                     <Select value={draft.schedule} onValueChange={set("schedule")} disabled={!canEdit}>
                       <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>{SYNC_SCHEDULES.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
@@ -311,7 +331,7 @@ function SyncEditor({ record: sync, canEdit, runs, runsLoading, busy, onBack, on
                   description="Paused syncs don't run on schedule and can't be run by hand."
                   control={<Switch checked={sync.status === "active"} disabled={!canEdit} aria-label="Sync enabled" onCheckedChange={(on) => onSave(sync.id, { status: on ? "active" : "paused" })} />}
                 />
-                <SettingRow title="Next run" description="When the scheduler picks this sync up next." control={<span className="text-sm text-muted-foreground">{isWebhook && sync.schedule !== "manual" && sync.status === "active" ? relativeTime(sync.nextRunAt, { empty: "Within 5 minutes" }) : "Not scheduled"}</span>} />
+                <SettingRow title="Next run" description="When the scheduler picks this sync up next." control={<span className="text-sm text-muted-foreground">{isDownload || sync.schedule === "manual" || sync.status !== "active" ? "Not scheduled" : Date.parse(sync.nextRunAt) > openedAt ? relativeTime(sync.nextRunAt) : "Within the hour"}</span>} />
                 <SettingRow title="Last error" description="From the most recent failed run." control={<span className="max-w-[260px] truncate text-sm text-muted-foreground">{sync.lastStatus === "failed" ? sync.lastError || "Unknown error" : "None"}</span>} />
               </SettingsList>
             </SectionCard>
@@ -320,16 +340,28 @@ function SyncEditor({ record: sync, canEdit, runs, runsLoading, busy, onBack, on
           {active === "destination" ? (
             <SectionCard
               bare
-              title={isWebhook ? "Endpoint & signing" : "Export file"}
-              description={isWebhook ? "Where batches are posted, how big they are and the secret that signs them." : "The file format and what each download contains."}
+              title={isWebhook ? "Endpoint & signing" : isDownload ? "Export file" : destination.label}
+              description={isWebhook ? "Where batches are posted, how big they are and the secret that signs them." : isDownload ? "The file format and what each download contains." : "Where rows are written, and the key that allows it."}
             >
-              {isWebhook ? (
+              {destination.fields ? (
+                <>
+                  <WarehouseConnection projectId={projectId} sync={sync} destination={destination} canEdit={canEdit} onSaved={onConnection} />
+                  <SettingsList className="mt-5 border-t border-border pt-4">
+                    <SettingRow
+                      icon={History}
+                      title="Send everything again"
+                      description={sync.cursor ? "The next run starts from the first row instead of the last change." : "The next run sends every row."}
+                      control={canEdit ? <Button variant="outline" size="sm" className={OUTLINE_BUTTON} disabled={!sync.cursor || busy} onClick={() => onResetCursor(sync)}>Start over</Button> : null}
+                    />
+                  </SettingsList>
+                </>
+              ) : isWebhook ? (
                 <>
                   <div className="grid gap-4 sm:grid-cols-2">
                     <Field label="Endpoint URL" htmlFor="se-url" className="sm:col-span-2">
                       <Input id="se-url" value={draft.url} disabled={!canEdit} onChange={(e) => set("url")(e.target.value)} className="font-mono text-sm" />
                     </Field>
-                    <Field label="Rows per batch" htmlFor="se-batch" hint={`1–${MAX_BATCH_SIZE}; up to 20 batches per run.`}>
+                    <Field label="Rows per batch" htmlFor="se-batch" hint={`1–${MAX_BATCH_SIZE}`}>
                       <Input id="se-batch" type="number" min={1} max={MAX_BATCH_SIZE} value={draft.batchSize} disabled={!canEdit} onChange={(e) => set("batchSize")(e.target.value)} />
                     </Field>
                   </div>
@@ -342,9 +374,9 @@ function SyncEditor({ record: sync, canEdit, runs, runsLoading, busy, onBack, on
                     />
                     <SettingRow
                       icon={History}
-                      title="Resync from the start"
-                      description={sync.cursor ? "Clears the cursor so the next run sends every row again." : "The next run sends every row."}
-                      control={canEdit ? <Button variant="outline" size="sm" className={OUTLINE_BUTTON} disabled={!sync.cursor} onClick={() => onResetCursor(sync)}>Reset cursor</Button> : null}
+                      title="Send everything again"
+                      description={sync.cursor ? "The next run starts from the first row instead of the last change." : "The next run sends every row."}
+                      control={canEdit ? <Button variant="outline" size="sm" className={OUTLINE_BUTTON} disabled={!sync.cursor || busy} onClick={() => onResetCursor(sync)}>Start over</Button> : null}
                     />
                   </SettingsList>
                 </>
@@ -356,7 +388,7 @@ function SyncEditor({ record: sync, canEdit, runs, runsLoading, busy, onBack, on
                       <SelectContent>{EXPORT_FORMATS.map((f) => <SelectItem key={f.value} value={f.value}>{f.label}</SelectItem>)}</SelectContent>
                     </Select>
                   </Field>
-                  <Field label="What's included" hint="Every live row, up to 100,000 per file.">
+                  <Field label="What's included" hint={`Every row, up to ${formatNumber(500_000)} per file.`}>
                     <div className="rounded-md border border-border bg-background px-3 py-2 text-sm text-muted-foreground">{syncSource(sync.source).description}</div>
                   </Field>
                 </div>
@@ -372,7 +404,7 @@ function SyncEditor({ record: sync, canEdit, runs, runsLoading, busy, onBack, on
                 columns={runColumns}
                 data={runs}
                 getRowKey={(r) => r.id}
-                empty={<EmptyState icon={History} title="No runs yet" description={isWebhook ? "Run it now, or wait for the schedule." : "Download the file to record the first run."} className="rounded-xl border border-border bg-surface-subtle" />}
+                empty={<EmptyState icon={History} title="No runs yet" description={isDownload ? "Download the file to record the first run." : "Run it now, or wait for the schedule."} className="rounded-xl border border-border bg-surface-subtle" />}
               />
             )
           ) : null}
@@ -397,8 +429,10 @@ export function WarehouseSyncScreen() {
   const { projectId } = useProject();
   const { can } = useRbac();
   const canEdit = can(MANAGE);
+  const { count: formatNumber, countStat, relativeTime } = useDataFormat();
   const [syncs, setSyncs] = useState([]);
-  const [recentRuns, setRecentRuns] = useState([]);
+  const [recent, setRecent] = useState({ total: null, failed: null });
+  const [sent, setSent] = useState(0);
   const [runs, setRuns] = useState([]);
   const [runsLoading, setRunsLoading] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -413,16 +447,16 @@ export function WarehouseSyncScreen() {
 
   const fetchAll = useCallback(async () => {
     const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
-    const [rows, recent] = await Promise.all([listWarehouseSyncs(projectId), listSyncRuns(projectId, { since })]);
-    return { rows: rows ?? [], recent: recent ?? [] };
+    const [rows, total, failed] = await Promise.all([listWarehouseSyncs(projectId), countSyncRuns(projectId, { since }), countSyncRuns(projectId, { since, status: "failed" })]);
+    return { rows: rows ?? [], runs: { total, failed } };
   }, [projectId]);
 
   useEffect(() => {
     let alive = true;
-    fetchAll().then(({ rows, recent }) => {
+    fetchAll().then((out) => {
       if (!alive) return;
-      setSyncs(rows);
-      setRecentRuns(recent);
+      setSyncs(out.rows);
+      setRecent(out.runs);
       setLoading(false);
     });
     return () => {
@@ -448,19 +482,19 @@ export function WarehouseSyncScreen() {
     return syncs.filter((s) => {
       if (destinationFilter !== "all" && s.destination !== destinationFilter) return false;
       if (statusFilter !== "all" && stateOf(s) !== statusFilter) return false;
-      if (q && !`${s.name} ${s.config.url || ""} ${s.source}`.toLowerCase().includes(q)) return false;
+      if (q && !`${s.name} ${placeOf(s)} ${syncSource(s.source).label}`.toLowerCase().includes(q)) return false;
       return true;
     });
   }, [syncs, query, destinationFilter, statusFilter]);
 
   const stats = useMemo(
     () => [
-      { label: "Syncs", value: formatNumber(syncs.length) },
-      { label: "Active", value: formatNumber(syncs.filter((s) => s.status === "active").length) },
-      { label: "Rows synced", value: formatNumber(syncs.reduce((s, x) => s + x.rowsSynced, 0)) },
-      { label: "Failed runs · 7d", value: formatNumber(recentRuns.filter((r) => r.status === "failed").length), footer: `of ${formatNumber(recentRuns.length)} runs` },
+      { label: "Syncs", value: countStat(syncs.length) },
+      { label: "Active", value: countStat(syncs.filter((s) => s.status === "active").length) },
+      { label: "Rows sent", value: countStat(syncs.reduce((s, x) => s + x.rowsSynced, 0)) },
+      { label: "Failed runs · 7d", value: recent.failed == null ? "—" : countStat(recent.failed), footer: recent.total == null ? "" : `of ${formatNumber(recent.total)} runs` },
     ],
-    [syncs, recentRuns],
+    [syncs, recent, countStat, formatNumber],
   );
 
   const pager = usePagination(filtered, { resetKey: `${query}|${destinationFilter}|${statusFilter}` });
@@ -497,20 +531,35 @@ export function WarehouseSyncScreen() {
     return saved;
   };
 
+  // One call sends for up to a minute; the next one goes on while rows are waiting.
   const handleRun = async (sync) => {
     setBusyId(sync.id);
-    const res = await apiPost(`/api/projects/${projectId}/data/syncs/${sync.id}/run`, {});
-    setBusyId(null);
-    if (!res.ok) {
-      toast.error(res.error || "Couldn't run the sync.");
-      return;
+    setSent(0);
+    let total = 0;
+    for (let more = true; more; ) {
+      const res = await apiPost(`/api/projects/${projectId}/data/syncs/${sync.id}/run`, {});
+      if (!res.ok) {
+        toast.error(total ? `${res.error || "The run stopped."} ${formatNumber(total)} rows were sent; run it again to go on.` : res.error || "Couldn't run the sync.");
+        break;
+      }
+      const run = normalizeSyncRun(res.data.run);
+      const failed = run.status !== "succeeded";
+      total += run.rowCount;
+      more = !failed && Boolean(res.data.more);
+      setSent(total);
+      replaceSync(normalizeWarehouseSync(res.data.sync));
+      setRuns((p) => [run, ...p.filter((r) => r.id !== run.id)]);
+      setRecent((p) => ({ total: p.total == null ? null : p.total + 1, failed: p.failed == null ? null : p.failed + (failed ? 1 : 0) }));
+      if (failed) toast.error(run.error || "The run failed.");
+      else if (!more) toast.success(total ? `Sent ${formatNumber(total)} rows.` : "Nothing changed since the last run.");
     }
-    const run = normalizeSyncRun(res.data.run);
-    replaceSync(normalizeWarehouseSync(res.data.sync));
-    setRuns((p) => [run, ...p.filter((r) => r.id !== run.id)]);
-    setRecentRuns((p) => [run, ...p]);
-    if (run.status === "succeeded") toast.success(run.rowCount ? `Sent ${formatNumber(run.rowCount)} rows in ${formatNumber(run.batchCount)} batches.` : "Nothing changed since the last run.");
-    else toast.error(run.error || "The run failed.");
+    setBusyId(null);
+  };
+
+  const handleConnection = (row) => {
+    const saved = normalizeWarehouseSync(row);
+    replaceSync(saved);
+    return saved;
   };
 
   const handleDownload = async (sync, format = sync.config.format || "csv") => {
@@ -521,8 +570,10 @@ export function WarehouseSyncScreen() {
       toast.error(out.error);
       return;
     }
-    toast.success("Download started.");
     const [rows, latest] = await Promise.all([listWarehouseSyncs(projectId), listSyncRuns(projectId, { syncId: sync.id, limit: 100 })]);
+    const file = latest?.find((r) => r.trigger === "download");
+    if (file?.cutOff) toast.warning(`This file has the first ${formatNumber(file.rowCount)} rows only. There were more, so the newest changes are missing from it.`, { duration: 15_000 });
+    else toast.success("File downloaded.");
     if (rows) setSyncs(rows);
     if (latest && sync.id === recordId) setRuns(latest);
   };
@@ -540,7 +591,7 @@ export function WarehouseSyncScreen() {
   const handleResetCursor = async (sync) => {
     const saved = await updateWarehouseSync(sync.id, { cursor: null });
     if (!saved) {
-      toast.error("Couldn't reset the cursor.");
+      toast.error("Couldn't start the sync over.");
       return;
     }
     replaceSync(saved);
@@ -550,7 +601,10 @@ export function WarehouseSyncScreen() {
   const handleDelete = async (sync) => {
     setDeleteTarget(null);
     setSyncs((p) => p.filter((s) => s.id !== sync.id));
-    if (sync.id === recordId) closeRecord();
+    if (sync.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (await softDeleteWarehouseSync(sync.id)) {
       toast.success(`Deleted ${sync.name}.`);
     } else {
@@ -592,10 +646,13 @@ export function WarehouseSyncScreen() {
         <SyncEditor
           key={open.id}
           record={open}
+          projectId={projectId}
           canEdit={canEdit}
           runs={runs}
           runsLoading={runsLoading}
           busy={busyId === open.id}
+          sent={sent}
+          onConnection={handleConnection}
           onBack={closeRecord}
           onSave={handleSave}
           onRun={handleRun}
@@ -629,7 +686,7 @@ export function WarehouseSyncScreen() {
           <div className="flex min-w-0 flex-col">
             <span className="font-medium text-foreground">{s.name}</span>
             <span className="max-w-[280px] truncate text-xs text-text-secondary">
-              {syncSource(s.source).label} → {s.destination === "webhook" ? s.config.url : `${(s.config.format || "csv").toUpperCase()} file`}
+              {syncSource(s.source).label} → {placeOf(s)}
             </span>
           </div>
         </div>
@@ -637,7 +694,7 @@ export function WarehouseSyncScreen() {
     },
     { key: "destination", header: "Destination", render: (s) => <Badge variant="info">{syncDestination(s.destination).label}</Badge> },
     { key: "schedule", header: "Schedule", className: "whitespace-nowrap text-muted-foreground", render: (s) => scheduleLabel(s.schedule) },
-    { key: "rows", header: "Rows synced", className: "tabular-nums text-muted-foreground", render: (s) => formatNumber(s.rowsSynced) },
+    { key: "rows", header: "Rows sent", className: "tabular-nums text-muted-foreground", render: (s) => formatNumber(s.rowsSynced) },
     {
       key: "lastRun",
       header: "Last run",
@@ -657,7 +714,7 @@ export function WarehouseSyncScreen() {
         <ActionMenu
           label={`Actions for ${s.name}`}
           items={[
-            canEdit && s.destination === "webhook" && { label: "Run now", icon: Play, spin: busyId === s.id, disabled: s.status === "paused" || busyId === s.id, onSelect: () => handleRun(s) },
+            canEdit && s.destination !== "download" && { label: "Run now", icon: Play, spin: busyId === s.id, disabled: s.status === "paused" || busyId === s.id, onSelect: () => handleRun(s) },
             canEdit && s.destination === "download" && { label: "Download", icon: Download, disabled: busyId === s.id, onSelect: () => handleDownload(s) },
             { label: canEdit ? "Edit" : "View", icon: Pencil, onSelect: () => openSync(s.id) },
             canEdit && (s.status === "paused" ? { label: "Resume", icon: Play, onSelect: () => handleSave(s.id, { status: "active" }) } : { label: "Pause", icon: Pause, onSelect: () => handleSave(s.id, { status: "paused" }) }),
@@ -673,7 +730,7 @@ export function WarehouseSyncScreen() {
     <MainScreenWrapper>
       <ScreenHeader
         title="Warehouse Sync"
-        description="Send contacts, events and deliveries to your own pipeline, or export them as files."
+        description="Send contacts, events, deliveries and orders to BigQuery, Snowflake, Amazon S3 or your own endpoint, or export them as files."
         actions={
           canEdit ? (
             <Button onClick={() => setCreateOpen(true)}>
@@ -707,7 +764,7 @@ export function WarehouseSyncScreen() {
                 <EmptyState
                   icon={Database}
                   title={filtersActive ? "No matches" : "No syncs yet"}
-                  description={filtersActive ? "Try a different search or filter." : "Push changed rows to a webhook on a schedule, or set up a one-click CSV export. Direct warehouse connectors aren't available yet."}
+                  description={filtersActive ? "Try a different search or filter." : "Send new and changed rows to your warehouse on a schedule, or set up a one-click CSV export."}
                   action={
                     filtersActive ? (
                       <Button variant="outline" className={OUTLINE_BUTTON} onClick={clearFilters}>Clear filters</Button>

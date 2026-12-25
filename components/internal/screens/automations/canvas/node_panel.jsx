@@ -33,6 +33,7 @@ import { renderEmailDocument } from "@/lib/email/blocks";
 import { applyMergeTags, CONTACT_MERGE_FIELDS } from "@/lib/email/merge_tags";
 import { ACCENT_CLASS, NODE_META, formatNumber } from "../constants";
 import { EventNameInput, PropertyFilters, paramFilterValue, setParamFilter } from "../property_filters";
+import { WhatsAppTemplateFields } from "../../campaigns/editor/whatsapp_template_fields";
 import { RuleBuilder } from "../rule_builder";
 import { NodeIcon, nodeTitle } from "./automation_nodes";
 
@@ -214,8 +215,8 @@ function TriggerFields({ config, set, replace, refs, disabled }) {
         ? (entry?.params || []).map((param) => {
             const current = paramFilterValue(config.filters, param.property);
             const update = (v) => set("filters")(setParamFilter(config.filters, param.property, param.operator, v));
-            if (param.input === "list" || param.input === "campaign") {
-              const rows = param.input === "list" ? refs.lists || [] : (refs.campaigns || []).filter((c) => c.channel === "email");
+            if (["list", "campaign", "form"].includes(param.input)) {
+              const rows = { list: refs.lists, form: refs.forms, campaign: (refs.campaigns || []).filter((c) => c.channel === "email") }[param.input] || [];
               return (
                 <Field key={param.property} label={param.label}>
                   <Select value={current ? String(current) : ANY} onValueChange={(v) => update(v === ANY ? "" : v)} disabled={disabled}>
@@ -282,7 +283,7 @@ function TriggerFields({ config, set, replace, refs, disabled }) {
         </Field>
       ) : null}
 
-      {config.type === "manual" ? <Notice>Use Test to add a contact, or enroll contacts through the API.</Notice> : null}
+      {config.type === "manual" ? <Notice>Publish it, then add contacts under Enrollments.</Notice> : null}
 
       {config.type === "event" ? (
         <Section title="More filters">
@@ -370,16 +371,11 @@ function EmailFields({ config, set, refs, disabled }) {
         <Eye className="h-4 w-4" /> Preview email
       </Button>
       <Section title="Sender">
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="From name">
-            <Input value={config.fromName || ""} onChange={(e) => set("fromName")(e.target.value)} placeholder="Workspace default" disabled={disabled} />
-          </Field>
-          <Field label="From email">
-            <Input value={config.fromEmail || ""} onChange={(e) => set("fromEmail")(e.target.value)} placeholder="Workspace default" disabled={disabled} />
-          </Field>
-        </div>
-        <Field label="Reply-to">
-          <Input value={config.replyTo || ""} onChange={(e) => set("replyTo")(e.target.value)} placeholder="Workspace default" disabled={disabled} />
+        <Field label="Sender name">
+          <Input value={config.fromName || ""} onChange={(e) => set("fromName")(e.target.value)} placeholder="Workspace default" disabled={disabled} />
+        </Field>
+        <Field label="Reply-to address" hint="Emails leave from a shared Geiger address. Replies go here.">
+          <Input value={config.replyTo || config.fromEmail || ""} onChange={(e) => set(null)({ replyTo: e.target.value.trim(), fromEmail: "" })} placeholder="Workspace default" disabled={disabled} />
         </Field>
       </Section>
       <Notice>Sent only to subscribed contacts with an email address, with open and click tracking and an unsubscribe link.</Notice>
@@ -417,21 +413,19 @@ function SmsFields({ config, set, refs, disabled }) {
 }
 
 function WhatsAppFields({ config, set, refs, disabled }) {
+  // Steps saved before the picker hold only the template's name.
+  const template = config.template || (config.templateName ? { name: config.templateName, language: config.language } : null);
+  const choose = (next) => set(null)({ template: next, templateName: "", language: "" });
   return (
     <>
       <ChannelNotice channel="whatsapp" label="WhatsApp" connections={refs.connections} />
-      <div className="grid grid-cols-[1fr_88px] gap-3">
-        <Field label="Template name" hint="An approved template in your WhatsApp account.">
-          <Input value={config.templateName || ""} onChange={(e) => set("templateName")(e.target.value.trim())} placeholder="order_reminder" className="font-mono text-xs" disabled={disabled} />
+      <WhatsAppTemplateFields value={template} onChange={choose} templates={refs.loaded ? refs.templates : null} disabled={disabled} />
+      {template ? null : (
+        <Field label="Message">
+          <Textarea value={config.body || ""} onChange={(e) => set("body")(e.target.value)} rows={4} disabled={disabled} />
         </Field>
-        <Field label="Language">
-          <Input value={config.language || "en"} onChange={(e) => set("language")(e.target.value.trim())} className="font-mono text-xs" disabled={disabled} />
-        </Field>
-      </div>
-      <Field label="Message" hint="Used as the session message when no template is set, or as the template's variables.">
-        <Textarea value={config.body || ""} onChange={(e) => set("body")(e.target.value)} rows={4} disabled={disabled} />
-      </Field>
-      <Notice>Outside the 24-hour reply window WhatsApp only delivers approved templates. Needs WhatsApp opt-in.</Notice>
+      )}
+      <Notice>Sent only to contacts who opted in to WhatsApp.</Notice>
     </>
   );
 }
@@ -603,7 +597,7 @@ function ConditionFields({ node, graph, config, set, refs, disabled }) {
               <SelectContent>
                 {earlier.map((m) => (
                   <SelectItem key={m.id} value={m.id}>
-                    {nodeTitle(m)} · {m.data?.config?.subject || m.data?.config?.title || m.data?.config?.templateName || m.id}
+                    {nodeTitle(m)} · {m.data?.config?.subject || m.data?.config?.title || m.data?.config?.template?.name || m.data?.config?.templateName || m.id}
                   </SelectItem>
                 ))}
               </SelectContent>

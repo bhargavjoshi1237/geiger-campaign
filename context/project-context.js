@@ -62,9 +62,10 @@ export function ProjectProvider({ children }) {
   const { projectId, setProject } = useWorkspaceUrl();
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
+  // True when the list couldn't be read, so an outage never looks like "you have no projects".
+  const [failed, setFailed] = useState(false);
 
-  // Pure fetch of the caller's projects (RLS returns only orgs they belong to).
-  // Returns rows; never sets state — the caller decides what to do with them.
+  // Pure fetch of the caller's projects (RLS returns only orgs they belong to); null when it failed.
   const fetchProjects = useCallback(async () => {
     if (!isSupabaseConfigured()) return [];
     try {
@@ -76,37 +77,41 @@ export function ProjectProvider({ children }) {
         .order("created_at", { ascending: true });
       if (error) {
         console.error("[project-context] load", error.message);
-        return [];
+        return null;
       }
       return data || [];
     } catch (e) {
       console.error("[project-context] load", e);
-      return [];
+      return null;
     }
+  }, []);
+
+  // A failed reload keeps the projects already on screen.
+  const publish = useCallback((rows) => {
+    if (rows) setProjects(rows);
+    setFailed(!rows);
+    setLoading(false);
   }, []);
 
   // Re-load and publish into state (exposed so callers can refresh after a
   // mutation elsewhere).
   const refresh = useCallback(async () => {
     const rows = await fetchProjects();
-    setProjects(rows);
-    setLoading(false);
+    publish(rows);
     return rows;
-  }, [fetchProjects]);
+  }, [fetchProjects, publish]);
 
   // Load once on mount (setState happens in the async continuation, not
   // synchronously in the effect body).
   useEffect(() => {
     let alive = true;
     fetchProjects().then((rows) => {
-      if (!alive) return;
-      setProjects(rows);
-      setLoading(false);
+      if (alive) publish(rows);
     });
     return () => {
       alive = false;
     };
-  }, [fetchProjects]);
+  }, [fetchProjects, publish]);
 
   // Remember the last valid active project so /project (and a fresh visit) can
   // reopen it. The active project id itself comes from the path
@@ -126,20 +131,23 @@ export function ProjectProvider({ children }) {
     [projects, projectId],
   );
 
-  // Create a project against the caller's organization (bootstrapping one if
-  // needed), then select it. Mirrors the suite's project creation.
+  // Create a project in the open project's organization (or the caller's own, made if needed), then select it.
+  // Resolves { project } or { error: message to show }.
+  const openOrganizationId = project?.organization_id ?? null;
   const createProject = useCallback(
     async (name) => {
-      if (!isSupabaseConfigured()) return null;
+      if (!isSupabaseConfigured()) return { error: "Campaign isn't connected to a database." };
       try {
         const sb = publicClient();
         const user = await getUser();
-        const { data: organizationId, error: orgError } = await sb.rpc(
-          "flow_ensure_user_organization",
-        );
-        if (orgError) {
-          console.error("[project-context] ensureOrg", orgError.message);
-          return null;
+        let organizationId = openOrganizationId;
+        if (!organizationId) {
+          const { data: ownOrganizationId, error: orgError } = await sb.rpc("flow_ensure_user_organization");
+          if (orgError) {
+            console.error("[project-context] ensureOrg", orgError.message);
+            return { error: "Couldn't find or create your organization. Try again." };
+          }
+          organizationId = ownOrganizationId;
         }
         const { data, error } = await sb
           .from("projects")
@@ -154,17 +162,23 @@ export function ProjectProvider({ children }) {
           .single();
         if (error) {
           console.error("[project-context] create", error.message);
-          return null;
+          // 42501: the organization role doesn't include creating projects.
+          return {
+            error:
+              error.code === "42501"
+                ? "Your role in this organization can't create projects. Ask an owner or admin to create it."
+                : "Couldn't create the project. Try again.",
+          };
         }
         setProjects((prev) => [...prev, data]);
         setProject(data.id);
-        return data;
+        return { project: data };
       } catch (e) {
         console.error("[project-context] create", e);
-        return null;
+        return { error: "Couldn't create the project. Try again." };
       }
     },
-    [setProject],
+    [setProject, openOrganizationId],
   );
 
   const value = useMemo(
@@ -173,11 +187,12 @@ export function ProjectProvider({ children }) {
       projectId: project?.id || null,
       projects,
       loading,
+      failed,
       setActiveProject: setProject,
       createProject,
       refresh,
     }),
-    [project, projects, loading, setProject, createProject, refresh],
+    [project, projects, loading, failed, setProject, createProject, refresh],
   );
 
   return (
@@ -193,8 +208,9 @@ export function PlaygroundProjectProvider({ project, children }) {
       projectId: project.id,
       projects: [project],
       loading: false,
+      failed: false,
       setActiveProject: () => {},
-      createProject: async () => null,
+      createProject: async () => ({ error: "Projects can't be created in the demo." }),
       refresh: async () => [project],
     }),
     [project],

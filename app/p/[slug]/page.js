@@ -29,7 +29,7 @@ export default async function LandingPage({ params }) {
   await connection();
   const { slug } = await params;
   const db = adminClient();
-  if (!db) return <PublicMessage title="This page is unavailable">Landing pages aren&apos;t configured on this deployment yet.</PublicMessage>;
+  if (!db) return <PublicMessage title="This page is unavailable">Please try again later.</PublicMessage>;
   const result = await loadPublishedPage(db, slug);
   if (!result) notFound();
   const { page, forms, brand } = result;

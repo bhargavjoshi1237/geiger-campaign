@@ -1,6 +1,7 @@
 import { badRequest, handle, readJson, unauthorized } from "@/lib/server/http";
 import { verifyToken } from "@/lib/server/tokens";
 import { recordEvent } from "@/lib/events/record";
+import { limitByIp } from "@/lib/channels/limits";
 import { requireAdminDb } from "@/lib/channels/route_context";
 
 export const runtime = "nodejs";
@@ -10,6 +11,7 @@ const RANK = { queued: 0, sent: 1, delivered: 2, clicked: 4 };
 // Web push service worker beacon: { token, event: "shown" | "clicked" } with the signed token from the payload.
 export async function POST(request) {
   return handle("public.push.event", async () => {
+    limitByIp(request, "push_event", { limit: 120 });
     const db = requireAdminDb();
     const body = await readJson(request);
     const payload = verifyToken(body.token, "push");
@@ -24,14 +26,19 @@ export async function POST(request) {
       .maybeSingle();
     if (!delivery) return { ok: true };
     const now = new Date().toISOString();
-    await db
+    // Only the first beacon sets the time, so a notification opened twice counts once.
+    const stamp = event === "clicked" ? "clicked_at" : "delivered_at";
+    const { data: first } = await db
       .from("deliveries")
       .update({
         ...((RANK[event] ?? 0) > (RANK[delivery.status] ?? 0) ? { status: event } : {}),
-        ...(event === "clicked" ? { clicked_at: now, click_count: Number(delivery.click_count || 0) + 1 } : { delivered_at: now }),
+        [stamp]: now,
+        ...(event === "clicked" ? { click_count: Number(delivery.click_count || 0) + 1 } : {}),
       })
-      .eq("id", delivery.id);
-    if (event === "clicked") {
+      .eq("id", delivery.id)
+      .is(stamp, null)
+      .select("id");
+    if (event === "clicked" && first?.length) {
       await recordEvent(db, {
         projectId: delivery.project_id,
         contactId: delivery.contact_id,

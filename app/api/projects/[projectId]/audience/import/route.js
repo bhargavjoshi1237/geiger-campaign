@@ -1,7 +1,7 @@
 import { requirePermission } from "@/lib/server/auth";
 import { badRequest, handle, readJson } from "@/lib/server/http";
 import { adminClient } from "@/lib/supabase/admin";
-import { emitWebhook } from "@/lib/webhooks/emit";
+import { emitWebhookBatch } from "@/lib/webhooks/emit";
 import { importContacts, MAX_IMPORT_ROWS } from "@/lib/audience/import";
 import { toContactModel } from "@/lib/audience/contact_model";
 
@@ -37,9 +37,7 @@ export async function POST(request, { params }) {
       },
       {
         onCreated: async (created) => {
-          for (const row of created) {
-            await emitWebhook(hooksDb, projectId, "contact.created", { contact: toContactModel(row), source: "import" });
-          }
+          await emitWebhookBatch(hooksDb, projectId, "contact.created", created.map((row) => ({ contact: toContactModel(row), source: "import" })));
         },
       },
     );

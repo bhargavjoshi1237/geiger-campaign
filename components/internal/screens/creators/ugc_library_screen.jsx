@@ -6,8 +6,10 @@ import { ExternalLink, FileText, Image as ImageIcon, ImagePlus, Loader2, MailChe
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { apiPost } from "@/lib/api/client";
 import { getUser } from "@/lib/supabase/user";
@@ -346,17 +348,24 @@ function UgcEditor({ record, projectId, creators, collabs, assets, canManage, on
   const creatorCollabs = collabs.filter((c) => c.creatorId === draft.creatorId);
   const proof = record.rightsProof;
 
-  const save = () => {
-    const patch = { ...draft, rightsExpiresAt: draft.rightsExpiresAt ? new Date(`${draft.rightsExpiresAt}T23:59:59Z`).toISOString() : null };
-    if (draft.rightsStatus !== record.rightsStatus && draft.rightsStatus === "granted" && !record.rightsGrantedAt) patch.rightsGrantedAt = new Date().toISOString();
-    onSave(record.id, patch);
+  // Only the fields edited here are sent, so a save never undoes the creator's own answer.
+  const save = async () => {
+    const before = toDraft(record);
+    const patch = Object.fromEntries(Object.entries(draft).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(before[key])));
+    if ("rightsExpiresAt" in patch) patch.rightsExpiresAt = patch.rightsExpiresAt ? new Date(`${patch.rightsExpiresAt}T23:59:59Z`).toISOString() : null;
+    if (patch.rightsStatus === "granted" && !record.rightsGrantedAt) patch.rightsGrantedAt = new Date().toISOString();
+    const saved = await onSave(record.id, patch);
+    if (saved) setDraft(toDraft(saved));
+    return Boolean(saved);
   };
+  const unsaved = useUnsavedChanges(canManage && dirty, { onSave: save });
 
   const canRequest = canManage && creator?.email && ["not_requested", "denied", "expired", "requested"].includes(record.rightsStatus);
 
   return (
     <EditorShell
-      back={{ label: "Back", onClick: onBack }}
+      back={{ label: "Back", onClick: () => unsaved.guard(onBack) }}
+      after={unsaved.dialog}
       title={
         <InlineTitleInput
           value={draft.title}
@@ -573,7 +582,10 @@ function UgcEditor({ record, projectId, creators, collabs, assets, canManage, on
               open={requestOpen}
               onOpenChange={setRequestOpen}
               projectId={projectId}
-              onSent={onReplace}
+              onSent={(item) => {
+                onReplace(item);
+                setDraft(toDraft(item));
+              }}
             />
           ) : null}
         </>
@@ -684,6 +696,7 @@ export function UgcLibraryScreen() {
       toast.error("Couldn't save the content.");
       reload();
     }
+    return saved;
   };
 
   const handleReplace = (item) => setItems((prev) => prev.map((i) => (i.id === item.id ? item : i)));
@@ -691,7 +704,10 @@ export function UgcLibraryScreen() {
   const handleDelete = async (item) => {
     setDeleteTarget(null);
     setItems((prev) => prev.filter((i) => i.id !== item.id));
-    if (item.id === recordId) closeRecord();
+    if (item.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteUgcItem(item.id);
     if (ok) toast.success("Removed from the library.");
     else {

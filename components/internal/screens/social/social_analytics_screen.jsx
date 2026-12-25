@@ -27,13 +27,15 @@ import { bestTimes, engagementOf, engagementRate, reachOf } from "@/lib/social/b
 import { networkLabel } from "@/lib/social/networks";
 import { ConnectAccountsNotice, LoadingPanel, MediaThumb, NetworkIcon, useNow, useSocialAccounts, useSocialPosts } from "./social_kit";
 import { OUTLINE_BUTTON, RANGE_OPTIONS, compactNumber, excerpt, formatDate, formatNumber, formatPercent, formatRelative } from "./constants";
+import { shown, shownDay } from "@/lib/settings/current_locale";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const DAY = 86_400_000;
 const REACH_CONFIG = { reach: { label: "Reach", color: "var(--chart-series-1)" } };
 const TOOLTIP_CLASS = "bg-surface-subtle border-border text-foreground";
 const dayKey = (iso) => new Date(iso).toISOString().slice(0, 10);
 const matches = (account, connectionId) => account === "all" || connectionId === account;
-const dayLabel = (day) => new Date(`${day}T00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const dayLabel = (day) => shownDay(day, { month: "short", day: "numeric" });
 
 // Last account snapshot per (connection, day): the daily figures the network reported that day.
 function dailyAccountMetrics(snapshots, sinceMs) {
@@ -155,11 +157,11 @@ export function SocialAnalyticsScreen() {
       { label: "Followers", value: perAccount.some((a) => a.followers != null) ? formatNumber(followers) : "—", footer: change != null ? `${change >= 0 ? "+" : "−"}${formatNumber(Math.abs(change))} in range` : undefined },
       { label: "Posts published", value: formatNumber(published.length) },
       { label: "Post reach", value: formatNumber(reach) },
-      { label: "Engagement rate", value: reach ? formatPercent(engagement / reach) : "—", footer: `${formatNumber(engagement)} interactions` },
+      { label: "Engagement rate", value: reach ? statValue(formatPercent(engagement / reach)) : "—", footer: `${formatNumber(engagement)} interactions` },
     ];
   }, [perAccount, published]);
 
-  const best = useMemo(() => bestTimes(published, { now }), [published, now]);
+  const best = useMemo(() => bestTimes(published, { now, timeZone: shown().timezone }), [published, now]);
   const pager = usePagination(published, { resetKey: `${range}|${account}` });
 
   const refresh = async () => {

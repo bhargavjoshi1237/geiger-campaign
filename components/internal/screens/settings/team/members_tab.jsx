@@ -134,7 +134,7 @@ function AddMemberForm({ projectId, roles, onAdd, onClose }) {
               </SelectContent>
             </Select>
           </Field>
-          <Field label="Role" hint="You can change this at any time.">
+          <Field label="Role" hint="You can change this at any time. Only roles you're allowed to give out are listed.">
             <RoleSelect value={roleId} roles={roles} onChange={setRoleId} className="w-full" />
           </Field>
         </div>
@@ -177,6 +177,7 @@ export function MembersTab({
   currentUserId,
   canAssign,
   canInvite,
+  canGrant,
   onAddClick,
   onChangeRole,
   onRemove,
@@ -208,9 +209,14 @@ export function MembersTab({
 
   const pager = usePagination(filtered, { resetKey: `${search}|${roleFilter}` });
 
-  // You can't change or remove yourself, nor the last owner — either would lock the project out of administration.
+  const roleById = useMemo(() => new Map(roles.map((r) => [r.id, r])), [roles]);
+  const grantable = useMemo(() => roles.filter(canGrant), [roles, canGrant]);
+
+  // You can't change or remove yourself, the last owner, or anyone whose role you couldn't give out yourself.
   const isLocked = (m) =>
-    m.userId === currentUserId || (m.roleKey === "owner" && ownerCount <= 1);
+    m.userId === currentUserId ||
+    (m.roleKey === "owner" && ownerCount <= 1) ||
+    !canGrant(roleById.get(m.roleId) ?? { key: m.roleKey, permissions: [] });
 
   const confirmRemove = () => {
     const target = removeTarget;
@@ -238,11 +244,11 @@ export function MembersTab({
         canAssign && !isLocked(m) ? (
           <RoleSelect
             value={m.roleId}
-            roles={roles}
+            roles={grantable}
             onChange={(roleId) => onChangeRole(m, roleId)}
           />
         ) : (
-          <Badge variant={roleVariant(roles.find((r) => r.id === m.roleId)?.color)}>
+          <Badge variant={roleVariant(roleById.get(m.roleId)?.color)}>
             {m.roleName || "—"}
           </Badge>
         ),

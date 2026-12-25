@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Loader2 } from "lucide-react";
+import { CheckCircle2, CircleAlert, Loader2 } from "lucide-react";
 import { Button, Input, Textarea, cn } from "@geiger/ui";
+import { CONFIRM_MESSAGE, UNCONFIRMED_MESSAGE, formErrorText } from "../consent";
 
 // Renders one form for visitors: hosted /f/<id>, landing page form blocks, and the builder's live preview
 // (preview = no submit, no view beacon). Without JavaScript the <form> still posts to the submit route,
@@ -100,19 +101,23 @@ function FieldControl({ field, value, error, disabled, onChange }) {
   );
 }
 
-export function PublicForm({ form, preview = false, landingPageId = null, popupId = null, initialStatus = null, initialMessage = "", className }) {
+export function PublicForm({ form, preview = false, landingPageId = null, popupId = null, initialStatus = null, initialReason = null, className }) {
   const fields = form?.fields || [];
   const [values, setValues] = useState(() => initialValues(fields));
   const [errors, setErrors] = useState({});
-  const [state, setState] = useState(initialStatus === "success" || initialStatus === "confirm" ? "success" : "idle");
+  const [state, setState] = useState(
+    initialStatus === "success" || initialStatus === "confirm" ? "success" : initialStatus === "unconfirmed" ? "unconfirmed" : "idle",
+  );
   const [message, setMessage] = useState(
     initialStatus === "confirm"
-      ? "Almost done — check your inbox to confirm your subscription."
-      : initialStatus === "success"
-        ? form?.successMessage
-        : initialStatus === "error"
-          ? initialMessage || "Something went wrong. Try again."
-          : "",
+      ? CONFIRM_MESSAGE
+      : initialStatus === "unconfirmed"
+        ? UNCONFIRMED_MESSAGE
+        : initialStatus === "success"
+          ? form?.successMessage
+          : initialStatus === "error"
+            ? formErrorText(initialReason)
+            : "",
   );
   const startedAt = useRef(0);
 
@@ -179,7 +184,7 @@ export function PublicForm({ form, preview = false, landingPageId = null, popupI
         window.location.assign(body.redirectUrl);
         return;
       }
-      setState("success");
+      setState(body.confirmationFailed ? "unconfirmed" : "success");
       setMessage(body.message || form.successMessage);
     } catch {
       setState("idle");
@@ -187,10 +192,14 @@ export function PublicForm({ form, preview = false, landingPageId = null, popupI
     }
   };
 
-  if (state === "success") {
+  if (state === "success" || state === "unconfirmed") {
     return (
       <div role="status" className={cn("flex items-start gap-3 rounded-lg border border-border bg-surface-card p-4", className)}>
-        <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+        {state === "success" ? (
+          <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+        ) : (
+          <CircleAlert className="mt-0.5 h-5 w-5 shrink-0 text-text-secondary" aria-hidden="true" />
+        )}
         <p className="text-sm leading-6 text-foreground">{message || form.successMessage}</p>
       </div>
     );

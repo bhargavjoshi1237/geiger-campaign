@@ -22,14 +22,15 @@ import {
 import { apiGet } from "@/lib/api/client";
 import { applyMergeTags, contactMergeData } from "@/lib/email/merge_tags";
 import { draftFromTemplate, renderTemplatePreview, variableCount } from "@/lib/channels/whatsapp_templates";
-import { uploadInboxAttachment } from "@/lib/supabase/conversations";
+import { MAX_ATTACHMENT_BYTES, uploadInboxAttachment } from "@/lib/supabase/conversations";
+import { canAttach } from "@/lib/inbox/attachments";
 import { composerState } from "@/lib/inbox/composer";
+import { replyRecipients } from "@/lib/inbox/senders";
 
 // The reply box. Its mode follows the platform messaging window (lib/inbox/composer.js): free-form,
 // HUMAN_AGENT-tagged, WhatsApp template only, closed, or comment (public / private reply). Notes are internal.
 
 const OUTLINE = "border-border bg-transparent text-muted-foreground hover:bg-surface-active hover:text-foreground";
-const ATTACH_CHANNELS = new Set(["email", "whatsapp", "messenger", "instagram", "sms", "chat", "telegram"]);
 const GSM = /^[\n\r -_a-zA-Z0-9@£$¥èéùìòÇØøÅåΔΦΓΛΩΠΨΣΘΞÆæßÉ!"#¤%&'()*+,./:;<=>?¡ÄÖÑÜ§¿äöñüà^{}\\[~\]|€]*$/;
 
 function smsSegments(text) {
@@ -132,7 +133,7 @@ function AttachmentChips({ items, onRemove }) {
 }
 
 // Free-form text box (reply, HUMAN_AGENT reply, note, comment reply) with saved replies, /shortcuts and attachments.
-function TextBox({ projectId, channel, placeholder, sendLabel, replies, contact, me, onSubmit, allowAttachments, onManageReplies, note = false, disabled = false, footerHint }) {
+function TextBox({ projectId, channel, placeholder, sendLabel, replies, contact, me, onSubmit, onStart, allowAttachments, onManageReplies, note = false, disabled = false, footerHint }) {
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState([]);
   const [savedReplyId, setSavedReplyId] = useState(null);
@@ -143,6 +144,7 @@ function TextBox({ projectId, channel, placeholder, sendLabel, replies, contact,
   const suggestions = slash ? replies.filter((r) => r.shortcut && r.shortcut.startsWith(slash[1].toLowerCase())).slice(0, 5) : [];
 
   const insert = (text, id) => {
+    onStart?.();
     setDraft((d) => (d.trim().startsWith("/") || !d.trim() ? text : `${d.trimEnd()}\n${text}`));
     setSavedReplyId(id || null);
   };
@@ -163,12 +165,13 @@ function TextBox({ projectId, channel, placeholder, sendLabel, replies, contact,
   const pickFiles = async (files) => {
     const list = Array.from(files || []).slice(0, 5);
     if (!list.length) return;
+    onStart?.();
     setUploading(true);
     const uploaded = [];
     for (const file of list) {
       const out = await uploadInboxAttachment(projectId, file);
       if (out?.url) uploaded.push(out);
-      else toast.error(`Couldn't upload ${file.name}.`);
+      else toast.error(file.size > MAX_ATTACHMENT_BYTES ? `${file.name} is over 16 MB.` : `Couldn't upload ${file.name}.`);
     }
     setUploading(false);
     setAttachments((prev) => [...prev, ...uploaded]);
@@ -192,6 +195,7 @@ function TextBox({ projectId, channel, placeholder, sendLabel, replies, contact,
       <Textarea
         value={draft}
         onChange={(e) => {
+          onStart?.();
           setDraft(e.target.value);
           if (!e.target.value.trim()) setSavedReplyId(null);
         }}
@@ -310,7 +314,7 @@ function TemplateBox({ projectId, conversation, contact, onSubmit, disabled }) {
       <div className="rounded-lg border border-border bg-background px-4 py-4 text-sm">
         <p className="font-medium text-foreground">No approved templates for this number</p>
         <p className="mt-1 text-text-secondary">
-          {error || "Create a template in Broadcasts → Message Templates and submit it to Meta. Once it's approved you can re-open this conversation from here."}
+          {error || "Create a template in Channels → WhatsApp and submit it to Meta. Once it's approved you can re-open this conversation from here."}
         </p>
       </div>
     );
@@ -371,7 +375,7 @@ function TemplateBox({ projectId, conversation, contact, onSubmit, disabled }) {
   );
 }
 
-const ROOT_COMMENT = (c) => c.context?.commentId || c.externalThreadId;
+const ROOT_COMMENT = (c) => c.rootCommentId || c.context?.commentId || c.externalThreadId;
 
 function CommentBox({ conversation, replies, contact, me, now, onComment, disabled }) {
   const [mode, setMode] = useState("reply");
@@ -421,8 +425,49 @@ function CommentBox({ conversation, replies, contact, me, now, onComment, disabl
   );
 }
 
-export function Composer({ projectId, conversation, contact, name, me, savedReplies, now, canReply, onReply, onNote, onComment, onManageReplies, onTakeOver }) {
+const recipientLabel = (r) => (r.name && r.name.toLowerCase() !== r.address ? `${r.name} · ${r.address}` : r.address);
+
+// The address an email answer goes to. Threads with several senders let the agent pick another one.
+function ReplyTo({ recipients, value, onChange }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2 px-1 text-xs text-text-secondary">
+      <span className="shrink-0">To</span>
+      {recipients.length > 1 ? (
+        <Select value={value.address} onValueChange={onChange}>
+          <SelectTrigger className="h-7 min-w-0 max-w-full border-border bg-surface-card text-xs text-foreground" aria-label="Send the reply to">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {recipients.map((r) => (
+              <SelectItem key={r.address} value={r.address}>
+                {recipientLabel(r)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : (
+        <span className="truncate text-foreground">{recipientLabel(value)}</span>
+      )}
+    </div>
+  );
+}
+
+// Email only: follows the last person who wrote, until the agent picks someone or starts writing.
+function useRecipient({ conversation, contact, messages, loading }) {
+  const [picked, setPicked] = useState("");
+  const recipients = useMemo(() => {
+    if (conversation.channel !== "email" || loading) return [];
+    const contactName = contact?.name && contact.name !== "Unnamed contact" ? contact.name : "";
+    return replyRecipients({ messages, conversation, contact }).map((r) => (r.main && contactName ? { ...r, name: contactName } : r));
+  }, [conversation, contact, messages, loading]);
+  return { recipients, recipient: recipients.find((r) => r.address === picked) || recipients[0] || null, setPicked };
+}
+
+export function Composer({ projectId, conversation, contact, name, me, messages, loading, savedReplies, now, canReply, allowAttachments = canAttach(conversation.channel), onReply, onNote, onComment, onManageReplies, onTakeOver }) {
   const [tab, setTab] = useState("reply");
+  const { recipients, recipient, setPicked } = useRecipient({ conversation, contact, messages, loading });
+  const other = recipient && !recipient.main ? recipient : null;
+  const [otherFirst = "", ...otherRest] = (other?.name || "").split(/\s+/);
   const state = composerState(conversation, { now, contactName: name });
   const replies = useReplyOptions(savedReplies, conversation.channel);
   const blocked = !canReply;
@@ -494,17 +539,23 @@ export function Composer({ projectId, conversation, contact, name, me, savedRepl
               <span className="text-[11px] text-text-tertiary">Only type replies yourself — Meta forbids automated messages under this tag.</span>
             </div>
           ) : null}
+          {recipient ? <ReplyTo recipients={recipients} value={recipient} onChange={setPicked} /> : null}
           <TextBox
             projectId={projectId}
             channel={conversation.channel}
-            placeholder={`Reply to ${name}…`}
+            placeholder={`Reply to ${other ? other.name || other.address : name}…`}
             sendLabel="Send"
             replies={replies}
-            contact={contact}
+            contact={other ? { firstName: otherFirst, lastName: otherRest.join(" "), email: other.address } : contact}
             me={me}
-            allowAttachments={ATTACH_CHANNELS.has(conversation.channel)}
+            allowAttachments={allowAttachments}
             onManageReplies={onManageReplies}
-            onSubmit={onReply}
+            onStart={() => recipient && setPicked(recipient.address)}
+            onSubmit={async (input) => {
+              const ok = await onReply(recipient ? { ...input, to: recipient.address } : input);
+              if (ok) setPicked("");
+              return ok;
+            }}
           />
         </>
       )}

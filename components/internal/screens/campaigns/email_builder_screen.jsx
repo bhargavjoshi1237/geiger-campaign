@@ -48,6 +48,8 @@ import { MergeTextField } from "./builder/merge_tag_picker";
 import { useBuilderResources } from "./builder/use_builder_resources";
 import { SendTestDialog } from "./editor/send_test_dialog";
 import { CAMPAIGN_STATUS_MAP, EDITABLE_STATUSES, OUTLINE_BUTTON, PREHEADER_LIMIT, SUBJECT_LIMIT, formatDate } from "./constants";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 
 const CATEGORY_LABEL = Object.fromEntries(TEMPLATE_CATEGORIES.map((c) => [c.value, c.label]));
 
@@ -303,7 +305,6 @@ function BuilderSession({ projectId, recordId }) {
   const [saving, setSaving] = useState(false);
   const [dialog, setDialog] = useState(null);
   const [userEmail, setUserEmail] = useState("");
-  const [leaveOpen, setLeaveOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -341,6 +342,11 @@ function BuilderSession({ projectId, recordId }) {
   }, [projectId, id, variant]);
 
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(baseline), [draft, baseline]);
+  const blank = target?.kind === "blank";
+  const { guard, dialog: leaveDialog } = useUnsavedChanges(dirty, {
+    description: blank ? "This email hasn't been saved anywhere yet." : "Your edits to this email haven't been saved.",
+    onSave: blank ? undefined : () => save(),
+  });
 
   if (!target || (target.kind !== "missing" && !draft)) {
     return (
@@ -428,6 +434,7 @@ function BuilderSession({ projectId, recordId }) {
       return false;
     }
     toast.success(`Saved “${name}” to templates.`);
+    if (kind === "blank") setBaseline(draft);
     return true;
   };
 
@@ -451,8 +458,10 @@ function BuilderSession({ projectId, recordId }) {
       return false;
     }
     toast.success(`Created “${name}”.`);
-    if (kind === "blank") openRecord(created.id);
-    else openRecordInTab(created.id, "All Campaigns");
+    if (kind === "blank") {
+      forgetUnsaved();
+      openRecord(created.id);
+    } else openRecordInTab(created.id, "All Campaigns");
     return true;
   };
 
@@ -467,7 +476,7 @@ function BuilderSession({ projectId, recordId }) {
   return (
     <MainScreenWrapper>
       <EditorHeader
-        back={{ label: "Back", onClick: () => (dirty ? setLeaveOpen(true) : back()) }}
+        back={{ label: "Back", onClick: () => guard(back) }}
         title={
           variant ? (
             <h1 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">Variant B · {record.name}</h1>
@@ -486,7 +495,7 @@ function BuilderSession({ projectId, recordId }) {
           <>
             <Badge variant="neutral">{kindBadge}</Badge>
             {isCampaign ? <StatusPill status={record.status} map={CAMPAIGN_STATUS_MAP} /> : null}
-            {readOnly ? <span className="text-xs text-text-tertiary">{isCampaign && !EDITABLE_STATUSES.has(record.status) ? "Sent or scheduled campaigns can't be edited." : "Your role can view but not edit this."}</span> : null}
+            {readOnly ? <span className="text-xs text-text-tertiary">{isCampaign && !EDITABLE_STATUSES.has(record.status) ? "Scheduled, paused and sent campaigns can't be edited." : "Your role can view but not edit this."}</span> : null}
           </>
         }
         actions={
@@ -564,27 +573,7 @@ function BuilderSession({ projectId, recordId }) {
         />
       ) : null}
 
-      <Dialog open={leaveOpen} onOpenChange={setLeaveOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Discard unsaved changes?</DialogTitle>
-            <DialogDescription>{kind === "blank" ? "This email hasn't been saved anywhere yet." : "Your edits to this email haven't been saved."}</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setLeaveOpen(false)}>Keep editing</Button>
-            <Button
-              variant="outline"
-              className={OUTLINE_BUTTON}
-              onClick={() => {
-                setLeaveOpen(false);
-                back();
-              }}
-            >
-              Discard
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {leaveDialog}
     </MainScreenWrapper>
   );
 }

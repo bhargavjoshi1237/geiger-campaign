@@ -9,6 +9,7 @@ import { useProject } from "@/context/project-context";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { listConnections } from "@/lib/supabase/channel_connections";
 import { listLinkedAccounts } from "@/lib/supabase/workspace_settings";
+import { getTab } from "@/lib/workspace/tabs";
 import {
   Button,
   DataTable,
@@ -20,6 +21,7 @@ import {
   StatusPill,
   Toolbar,
 } from "@geiger/ui";
+import { shown } from "@/lib/settings/current_locale";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -87,6 +89,12 @@ function effectiveStatus(status, expiresAt) {
 
 const formatDate = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "—");
 
+// Tabs parked under Later have no working screen to manage a connection on.
+const hasScreen = (title) => {
+  const tab = getTab(title);
+  return Boolean(tab && !tab.later);
+};
+
 function buildRows(connections, linked) {
   const rows = connections.map((c) => ({
     id: c.id,
@@ -103,9 +111,10 @@ function buildRows(connections, linked) {
   for (const a of linked) {
     rows.push({ ...a, status: effectiveStatus(a.status, a.expiresAt), error: a.error || "" });
   }
+  // Channels without a finished screen are left out until something is connected on them.
   const used = new Set(connections.map((c) => c.channel));
   for (const ch of CHANNELS) {
-    if (used.has(ch.key)) continue;
+    if (used.has(ch.key) || !hasScreen(ch.tab)) continue;
     rows.push({ id: `missing:${ch.key}`, kind: "channel", channel: ch.key, name: ch.label, provider: "", handle: "", status: "not_connected", error: "", connectedAt: null, destination: ch.tab });
   }
   return rows;
@@ -115,7 +124,8 @@ export function ConnectionsScreen() {
   const { projectId } = useProject();
   const { setTab } = useWorkspaceUrl();
   const [rows, setRows] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loadedFor, setLoadedFor] = useState(null);
+  const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -125,8 +135,9 @@ export function ConnectionsScreen() {
     let alive = true;
     Promise.all([listConnections(projectId), listLinkedAccounts(projectId)]).then(([connections, linked]) => {
       if (!alive) return;
-      setRows(buildRows(connections ?? [], linked ?? []));
-      setLoading(false);
+      setFailed(connections === null);
+      setRows(connections === null ? [] : buildRows(connections, linked ?? []));
+      setLoadedFor(projectId);
     });
     return () => {
       alive = false;
@@ -144,7 +155,7 @@ export function ConnectionsScreen() {
   }, [rows, query, typeFilter, statusFilter]);
 
   const stats = useMemo(() => {
-    const count = (fn) => rows.filter(fn).length.toLocaleString("en-US");
+    const count = (fn) => shown().number(rows.filter(fn).length);
     return [
       { label: "Connected", value: count((r) => r.status === "connected" || r.status === "expiring") },
       { label: "Needs attention", value: count((r) => ATTENTION.has(r.status)) },
@@ -184,27 +195,30 @@ export function ConnectionsScreen() {
       key: "actions",
       header: "",
       align: "right",
-      render: (r) => (
-        <Button
-          size="sm"
-          variant="ghost"
-          className="text-muted-foreground hover:text-foreground"
-          onClick={(e) => {
-            e.stopPropagation();
-            setTab(r.destination);
-          }}
-        >
-          {r.status === "not_connected" ? "Connect" : "Manage"} <ArrowRight className="h-3.5 w-3.5" />
-        </Button>
-      ),
+      render: (r) =>
+        hasScreen(r.destination) ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-muted-foreground hover:text-foreground"
+            onClick={(e) => {
+              e.stopPropagation();
+              setTab(r.destination);
+            }}
+          >
+            {r.status === "not_connected" ? "Connect" : "Manage"} <ArrowRight className="h-3.5 w-3.5" />
+          </Button>
+        ) : (
+          <span className="whitespace-nowrap text-xs text-text-tertiary">Not available yet</span>
+        ),
     },
   ];
 
   return (
     <MainScreenWrapper>
-      <ScreenHeader title="Connections" description="Every channel account, app, store and ad account linked to this workspace, in one place." />
+      <ScreenHeader title="Connections" description="Every channel, app and store linked to this workspace, in one place." />
 
-      {loading ? (
+      {loadedFor !== projectId ? (
         <div className="flex min-h-60 items-center justify-center">
           <LogoLoading size={48} aria-label="Loading connections" />
         </div>
@@ -225,15 +239,15 @@ export function ConnectionsScreen() {
               columns={columns}
               data={pager.pageItems}
               getRowKey={(r) => r.id}
-              onRowClick={(r) => setTab(r.destination)}
+              onRowClick={(r) => hasScreen(r.destination) && setTab(r.destination)}
               empty={
                 <div className="rounded-xl border border-border bg-surface-subtle">
                   <EmptyState
                     icon={Plug}
-                    title={filtersActive ? "No matches" : "No connections yet"}
-                    description={filtersActive ? "Try a different search or filter." : "Connect a channel to start sending."}
+                    title={failed ? "Couldn't load connections" : filtersActive ? "No matches" : "No connections yet"}
+                    description={failed ? "Refresh the page to try again." : filtersActive ? "Try a different search or filter." : "Connect a channel to start sending."}
                     action={
-                      filtersActive ? (
+                      failed ? null : filtersActive ? (
                         <Button
                           variant="outline"
                           className="border-border bg-transparent text-muted-foreground hover:bg-surface-active hover:text-foreground"

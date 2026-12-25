@@ -32,6 +32,7 @@ import { PLATFORMS, isTelegramPlatform } from "@/lib/communities/platforms";
 import { PARSE_MODES, TELEGRAM_LIMITS, mediaTypeFor, validateTelegramPost } from "@/lib/communities/telegram_format";
 import { DateTimeField, LoadingBlock, OUTLINE_BUTTON, PRIMARY_BUTTON, memberName } from "./communities_kit";
 import { REMINDER_LEAD_OPTIONS, formatDateTime, fromLocalInput, toLocalInput } from "./constants";
+import { shown } from "@/lib/settings/current_locale";
 
 const MEDIA_ICON = { photo: ImageIcon, animation: ImageIcon, video: Film, document: File };
 const KIND_TABS = [
@@ -246,7 +247,7 @@ export function PostComposerDialog({ open, onOpenChange, channel, post, members 
           <Field
             label="Message"
             htmlFor="cp-body"
-            hint={bodyLimit ? `${draft.body.length.toLocaleString("en-US")} / ${bodyLimit.toLocaleString("en-US")} characters${draft.media.length ? " (caption)" : ""}` : `${draft.body.length.toLocaleString("en-US")} characters`}
+            hint={bodyLimit ? `${shown().number(draft.body.length)} / ${shown().number(bodyLimit)} characters${draft.media.length ? " (caption)" : ""}` : `${draft.body.length.toLocaleString("en-US")} characters`}
           >
             <Textarea
               id="cp-body"

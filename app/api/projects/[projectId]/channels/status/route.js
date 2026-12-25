@@ -27,6 +27,9 @@ export async function GET(_request, { params }) {
         messagesApi: publicUrl("/api/v1/messages"),
         twilioInbound: publicUrl("/api/webhooks/twilio/inbound"),
         twilioStatus: publicUrl("/api/webhooks/twilio/status"),
+        // Followed by the connection id: each customer's own Meta app gets its own address.
+        whatsappWebhook: publicUrl("/api/webhooks/meta"),
+        embedScript: publicUrl("/embed/v1.js"),
         inboundEmail: publicUrl("/api/public/inbound/email"),
         inAppMessages: publicUrl("/api/public/in-app/messages"),
         pushConfig: publicUrl("/api/public/push/config"),

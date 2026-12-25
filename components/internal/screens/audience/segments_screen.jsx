@@ -8,6 +8,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
@@ -91,7 +92,7 @@ function usePreviewData(projectId, enabled) {
       setState({
         key: projectId,
         contacts: c,
-        partial: c.length >= PREVIEW_CONTACTS || d.length >= 1000 || e.length >= 1000,
+        partial: c.length >= PREVIEW_CONTACTS || d.length >= PREVIEW_ACTIVITY || e.length >= PREVIEW_ACTIVITY,
         eventNames: [...new Set(e.map((x) => x.name))].sort(),
         contextFor: buildContextIndex({ listMembers: memberships ?? [], events: e, deliveries: d, now: loadedAt }),
       });
@@ -295,10 +296,13 @@ function ReachPanel({ projectId, segmentId, dirty }) {
 const toDraft = (s) => ({ name: s.name, description: s.description, match: s.match, conditions: s.conditions });
 
 function SegmentEditor({ projectId, record, fields, preview, canEdit, canDelete, now, onBack, onSave, onDelete, onEvaluate, evaluating }) {
-  const [draft, setDraft] = useState(() => ({ ...toDraft(record), conditions: record.conditions.length ? record.conditions : [newCondition("leadScore", fields)] }));
+  // A segment without conditions starts with one to fill in, which isn't an edit yet.
+  const [starter] = useState(() => [newCondition("leadScore", fields)]);
+  const filled = (row) => ({ ...toDraft(row), conditions: row.conditions.length ? row.conditions : starter });
+  const [draft, setDraft] = useState(() => filled(record));
   const [saving, setSaving] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record));
+  const dirty = JSON.stringify(draft) !== JSON.stringify(filled(record));
   const live = useLivePreview(preview, draft.match, draft.conditions);
   const incomplete = draft.conditions.some((c) => !isConditionComplete(c));
 
@@ -308,12 +312,14 @@ function SegmentEditor({ projectId, record, fields, preview, canEdit, canDelete,
       return;
     }
     setSaving(true);
-    await onSave(record.id, { ...draft, name: draft.name.trim() || "Untitled segment", description: draft.description.trim() }, live);
+    const row = await onSave(record.id, { ...draft, name: draft.name.trim() || "Untitled segment", description: draft.description.trim() }, live);
     setSaving(false);
+    if (row) setDraft(filled(row));
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Segments", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -525,11 +531,12 @@ export function SegmentsScreen() {
     if (!saved) {
       setData((d) => ({ ...d, segments: d.segments.map((s) => (s.id === id ? before : s)) }));
       toast.error("Couldn't save the segment.");
-      return;
+      return null;
     }
     setData((d) => ({ ...d, segments: d.segments.map((s) => (s.id === id ? saved : s)) }));
     toast.success("Segment saved.");
     if (!exact) evaluate(saved, { quiet: true });
+    return saved;
   };
 
   const handleDuplicate = async (s) => {
@@ -555,7 +562,10 @@ export function SegmentsScreen() {
   const handleDelete = async (s) => {
     setDeleteTarget(null);
     setData((d) => ({ ...d, segments: d.segments.filter((x) => x.id !== s.id) }));
-    if (s.id === recordId) closeRecord();
+    if (s.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteSegment(s.id);
     if (!ok) {
       setData((d) => ({ ...d, segments: [s, ...d.segments] }));

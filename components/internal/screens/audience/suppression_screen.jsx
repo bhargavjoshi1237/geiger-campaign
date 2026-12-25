@@ -8,6 +8,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
@@ -52,6 +53,8 @@ import {
   SectionCard,
 } from "@geiger/ui";
 import { OUTLINE_BUTTON, SUPPRESSION_KIND_LABELS, SUPPRESSION_REASON_MAP, formatDate, number, plural } from "./constants";
+import { shown } from "@/lib/settings/current_locale";
+import { fromLocalInput } from "@/lib/workspace/zoned_days";
 
 const KIND_ICONS = { email: Mail, phone: Phone, domain: Globe };
 
@@ -79,8 +82,8 @@ const KIND_HINT = {
 };
 
 const isExpired = (s, now) => Boolean(s.expiresAt && now && Date.parse(s.expiresAt) <= now);
-const toDateInput = (iso) => (iso ? String(iso).slice(0, 10) : "");
-const fromDateInput = (v) => (v ? new Date(`${v}T23:59:59`).toISOString() : null);
+const toDateInput = (iso) => (iso ? shown().dayKey(iso) : "");
+const fromDateInput = (v) => fromLocalInput(v ? `${v}T23:59` : "", shown().timezone);
 
 function ReasonSelect({ value, onChange, disabled }) {
   return (
@@ -296,12 +299,14 @@ function SuppressionEditor({ record, canEdit, now, onBack, onSave, onLift }) {
       return;
     }
     setSaving(true);
-    await onSave(record.id, { value: parsed.value, reason: draft.reason, source: draft.source.trim(), note: draft.note, expiresAt: fromDateInput(draft.expires) });
+    const saved = await onSave(record.id, { value: parsed.value, reason: draft.reason, source: draft.source.trim(), note: draft.note, expiresAt: fromDateInput(draft.expires) });
     setSaving(false);
+    if (saved) setDraft(toDraft(saved));
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Suppression", onClick: onBack }}
       title={record.value}
       badges={
@@ -335,7 +340,7 @@ function SuppressionEditor({ record, canEdit, now, onBack, onSave, onLift }) {
                 <Field label={SUPPRESSION_KIND_LABELS[record.kind]} htmlFor="se-value" hint={KIND_HINT[record.kind]}>
                   <Input id="se-value" value={draft.value} disabled={!canEdit} onChange={(e) => set("value")(e.target.value)} />
                 </Field>
-                <Field label="Reason" hint="Bounces and complaints are added by the sending pipeline.">
+                <Field label="Reason" hint="Hard bounces and spam complaints are added for you.">
                   <ReasonSelect value={draft.reason} onChange={set("reason")} disabled={!canEdit} />
                 </Field>
               </div>
@@ -444,16 +449,20 @@ export function SuppressionScreen() {
     const saved = await updateSuppression(id, patch);
     if (!saved) {
       toast.error("Couldn't save — that address may already be suppressed.");
-      return;
+      return null;
     }
     setData((d) => ({ ...d, entries: d.entries.map((e) => (e.id === id ? saved : e)) }));
     toast.success("Suppression saved.");
+    return saved;
   };
 
   // Lifting lets the address receive sends again; undo restores the same row.
   const handleLift = async (e) => {
     setData((d) => ({ ...d, entries: d.entries.filter((x) => x.id !== e.id) }));
-    if (e.id === recordId) closeRecord();
+    if (e.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteSuppression(e.id);
     if (!ok) {
       setData((d) => ({ ...d, entries: [e, ...d.entries] }));
@@ -532,7 +541,7 @@ export function SuppressionScreen() {
     <MainScreenWrapper>
       <ScreenHeader
         title="Suppression"
-        description="Addresses that never receive sends — bounces, complaints, unsubscribes and manual blocks, honoured on every channel."
+        description="Addresses that never get your messages: bounces, spam complaints, unsubscribes and the ones you block yourself."
         actions={
           <>
             {canExport ? (

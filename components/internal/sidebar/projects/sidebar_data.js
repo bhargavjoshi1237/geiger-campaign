@@ -78,14 +78,12 @@ import {
   KeyRound,
   Plug2,
   Settings,
-  Share2,
   AtSign,
   SquarePen,
   CalendarDays,
   Radar,
   TrendingUp,
   Link2,
-  Bot,
   Reply,
   Hash,
   GitBranch,
@@ -95,7 +93,6 @@ import {
   Radio,
   Phone,
   UsersRound,
-  Crosshair,
   Star,
   Camera,
   Video,
@@ -104,6 +101,8 @@ import {
   Wallet,
 } from "lucide-react";
 
+// The menu holds only tabs that work; unfinished ones live in laterNav below.
+// `section` on a tab names the permission section it belongs to when that isn't the section showing it.
 export const projectNav = [
   { title: "Overview", icon: LayoutDashboard },
   {
@@ -139,7 +138,6 @@ export const projectNav = [
       { title: "Workflows", icon: Workflow },
       { title: "Journeys", icon: Route },
       { title: "Triggers", icon: MousePointerClick },
-      { title: "Social Triggers", icon: Radar },
       { title: "Conditions & Goals", icon: GitFork },
       { title: "Recipes", icon: BookOpen },
     ],
@@ -151,78 +149,8 @@ export const projectNav = [
       { title: "Email", icon: Mail },
       { title: "SMS", icon: Smartphone },
       { title: "WhatsApp", icon: MessageCircle },
-      { title: "Instagram", icon: Camera },
-      { title: "Messenger", icon: MessageSquare },
-      { title: "Telegram", icon: Send },
-      { title: "TikTok", icon: Video },
-      { title: "RCS", icon: Radio },
       { title: "Push", icon: Bell },
       { title: "In-App", icon: AppWindow },
-    ],
-  },
-  {
-    title: "Chat Automation",
-    icon: Bot,
-    subItems: [
-      { title: "Comment-to-DM", icon: Reply },
-      { title: "Keyword Triggers", icon: Hash },
-      { title: "Story & Mentions", icon: AtSign },
-      { title: "DM Flows", icon: GitBranch },
-      { title: "Sequences", icon: ListOrdered },
-      { title: "AI Agent", icon: Sparkles },
-      { title: "Entry Points", icon: QrCode },
-      { title: "Handover Rules", icon: UserCheck },
-    ],
-  },
-  {
-    title: "Broadcasts",
-    icon: Radio,
-    subItems: [
-      { title: "Broadcast Campaigns", icon: Megaphone },
-      { title: "Message Templates", icon: LayoutTemplate },
-      { title: "Opt-In & Consent", icon: ShieldCheck },
-      { title: "Sender Registry", icon: Phone },
-      { title: "Quality & Limits", icon: Gauge },
-      { title: "Message Costs", icon: DollarSign },
-    ],
-  },
-  {
-    title: "Social",
-    icon: Share2,
-    subItems: [
-      { title: "Social Accounts", icon: AtSign },
-      { title: "Publishing", icon: Send },
-      { title: "Post Composer", icon: SquarePen },
-      { title: "Social Calendar", icon: CalendarDays },
-      { title: "Comments", icon: MessagesSquare },
-      { title: "Moderation Rules", icon: ShieldAlert },
-      { title: "Listening", icon: Radar },
-      { title: "Social Analytics", icon: TrendingUp },
-      { title: "Link in Bio", icon: Link2 },
-    ],
-  },
-  {
-    title: "Communities",
-    icon: UsersRound,
-    subItems: [
-      { title: "WhatsApp Channels", icon: MessageCircle },
-      { title: "Instagram Broadcasts", icon: Camera },
-      { title: "Telegram Channels", icon: Send },
-      { title: "Groups", icon: UsersRound },
-      { title: "Member Growth", icon: TrendingUp },
-    ],
-  },
-  {
-    title: "Ads",
-    icon: Crosshair,
-    subItems: [
-      { title: "Ad Campaigns", icon: Megaphone },
-      { title: "Click-to-Message", icon: MessageSquare },
-      { title: "Lead Ads", icon: ClipboardList },
-      { title: "Audience Sync", icon: Users },
-      { title: "Conversions API", icon: Webhook },
-      { title: "Creative Library", icon: ImagePlus },
-      { title: "Ad Comments", icon: MessagesSquare },
     ],
   },
   {
@@ -242,7 +170,6 @@ export const projectNav = [
     icon: Code,
     subItems: [
       { title: "Email API", icon: Code },
-      { title: "SMTP Relay", icon: Server },
       { title: "Transactional Templates", icon: FileCode },
       { title: "Inbound Routing", icon: Inbox },
       { title: "Message Logs", icon: ScrollText },
@@ -252,9 +179,6 @@ export const projectNav = [
     title: "Deliverability",
     icon: ShieldCheck,
     subItems: [
-      { title: "Sending Domains", icon: Globe },
-      { title: "Authentication", icon: Lock },
-      { title: "Dedicated IPs", icon: Network },
       { title: "IP Warmup", icon: Flame },
       { title: "Inbox Placement", icon: Target },
       { title: "Blocklist Monitor", icon: ShieldAlert },
@@ -279,10 +203,6 @@ export const projectNav = [
       { title: "Conversations", icon: MessageSquare },
       { title: "SMS Inbox", icon: Smartphone },
       { title: "WhatsApp Inbox", icon: MessageCircle },
-      { title: "Instagram DM", icon: Camera },
-      { title: "Messenger Inbox", icon: MessageSquare },
-      { title: "Comment Inbox", icon: MessagesSquare },
-      { title: "Assignments", icon: ClipboardCheck },
       { title: "Live Chat", icon: MessagesSquare },
     ],
   },
@@ -294,6 +214,7 @@ export const projectNav = [
       { title: "Landing Pages", icon: PanelTop },
       { title: "Popups", icon: AppWindow },
       { title: "Surveys", icon: ClipboardList },
+      { title: "Link in Bio", icon: Link2, section: "Social" },
       { title: "Source Tracking", icon: MousePointerClick },
     ],
   },
@@ -372,4 +293,67 @@ export const settingsNav = [
   { title: "Billing", icon: DollarSign },
   { title: "Connections", icon: Plug2 },
   { title: "Advanced", icon: Activity },
+];
+
+// Tabs kept out of the menu until they work, shown in the collapsed "Later" group at the bottom.
+// `section` is where each came from: it captions the group and decides which permission opens the tab.
+// To bring one back, move it into its section above and register its screen in screen_registry.js.
+export const laterNav = [
+  { title: "Social Triggers", icon: Radar, section: "Automations" },
+
+  { title: "Instagram", icon: Camera, section: "Channels" },
+  { title: "Messenger", icon: MessageSquare, section: "Channels" },
+  { title: "Telegram", icon: Send, section: "Channels" },
+  { title: "TikTok", icon: Video, section: "Channels" },
+  { title: "RCS", icon: Radio, section: "Channels" },
+
+  { title: "Comment-to-DM", icon: Reply, section: "Chat Automation" },
+  { title: "Keyword Triggers", icon: Hash, section: "Chat Automation" },
+  { title: "Story & Mentions", icon: AtSign, section: "Chat Automation" },
+  { title: "DM Flows", icon: GitBranch, section: "Chat Automation" },
+  { title: "Sequences", icon: ListOrdered, section: "Chat Automation" },
+  { title: "AI Agent", icon: Sparkles, section: "Chat Automation" },
+  { title: "Entry Points", icon: QrCode, section: "Chat Automation" },
+  { title: "Handover Rules", icon: UserCheck, section: "Chat Automation" },
+
+  { title: "Broadcast Campaigns", icon: Megaphone, section: "Broadcasts" },
+  { title: "Message Templates", icon: LayoutTemplate, section: "Broadcasts" },
+  { title: "Opt-In & Consent", icon: ShieldCheck, section: "Broadcasts" },
+  { title: "Sender Registry", icon: Phone, section: "Broadcasts" },
+  { title: "Quality & Limits", icon: Gauge, section: "Broadcasts" },
+  { title: "Message Costs", icon: DollarSign, section: "Broadcasts" },
+
+  { title: "Social Accounts", icon: AtSign, section: "Social" },
+  { title: "Publishing", icon: Send, section: "Social" },
+  { title: "Post Composer", icon: SquarePen, section: "Social" },
+  { title: "Social Calendar", icon: CalendarDays, section: "Social" },
+  { title: "Comments", icon: MessagesSquare, section: "Social" },
+  { title: "Moderation Rules", icon: ShieldAlert, section: "Social" },
+  { title: "Listening", icon: Radar, section: "Social" },
+  { title: "Social Analytics", icon: TrendingUp, section: "Social" },
+
+  { title: "WhatsApp Channels", icon: MessageCircle, section: "Communities" },
+  { title: "Instagram Broadcasts", icon: Camera, section: "Communities" },
+  { title: "Telegram Channels", icon: Send, section: "Communities" },
+  { title: "Groups", icon: UsersRound, section: "Communities" },
+  { title: "Member Growth", icon: TrendingUp, section: "Communities" },
+
+  { title: "Ad Campaigns", icon: Megaphone, section: "Ads" },
+  { title: "Click-to-Message", icon: MessageSquare, section: "Ads" },
+  { title: "Lead Ads", icon: ClipboardList, section: "Ads" },
+  { title: "Audience Sync", icon: Users, section: "Ads" },
+  { title: "Conversions API", icon: Webhook, section: "Ads" },
+  { title: "Creative Library", icon: ImagePlus, section: "Ads" },
+  { title: "Ad Comments", icon: MessagesSquare, section: "Ads" },
+
+  { title: "Instagram DM", icon: Camera, section: "Inbox" },
+  { title: "Messenger Inbox", icon: MessageSquare, section: "Inbox" },
+  { title: "Comment Inbox", icon: MessagesSquare, section: "Inbox" },
+  { title: "Assignments", icon: ClipboardCheck, section: "Inbox" },
+
+  { title: "SMTP Relay", icon: Server, section: "Transactional" },
+
+  { title: "Sending Domains", icon: Globe, section: "Deliverability" },
+  { title: "Authentication", icon: Lock, section: "Deliverability" },
+  { title: "Dedicated IPs", icon: Network, section: "Deliverability" },
 ];

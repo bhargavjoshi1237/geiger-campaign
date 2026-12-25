@@ -42,6 +42,7 @@ import {
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { apiPost } from "@/lib/api/client";
 import { getUser } from "@/lib/supabase/user";
 import {
@@ -212,6 +213,7 @@ function RuleEditor({ projectId, rule, log, canEdit, onBack, onSaved, onDelete }
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Moderation Rules", onClick: onBack }}
       title={
         canEdit ? (
@@ -519,7 +521,10 @@ export function ModerationRulesScreen() {
   const remove = async (rule) => {
     setDeleteTarget(null);
     setRules((list) => list.filter((r) => r.id !== rule.id));
-    if (recordId === rule.id) closeRecord();
+    if (recordId === rule.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteModerationRule(rule.id);
     if (!ok) {
       setRules((list) => [...list, rule]);

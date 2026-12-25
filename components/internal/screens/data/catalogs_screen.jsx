@@ -8,11 +8,15 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
+import { LIST_LIMIT } from "@/components/internal/screens/commerce/constants";
+import { SearchPicker } from "@/components/internal/screens/commerce/search_picker";
 import {
   createCatalog,
+  getCatalog,
   importCatalogItems,
   listCatalogItems,
   listCatalogs,
@@ -21,12 +25,16 @@ import {
   softDeleteCatalogItem,
   updateCatalog,
 } from "@/lib/supabase/catalogs";
-import { formatValue, recordLabel, sanitizeFields, toKey } from "@/lib/data/fields";
+import { recordLabel, sanitizeFields, toKey } from "@/lib/data/fields";
+import { catalogTag } from "@/lib/data/merge_fields";
 import { SchemaEditor } from "./shared/schema_editor";
 import { RecordDialog } from "./shared/record_dialog";
 import { CsvImport } from "./shared/csv_import";
 import { CodeBlock } from "./shared/code_block";
-import { appBaseUrl, DANGER_BUTTON, DANGER_ICON_BUTTON, formatNumber, OUTLINE_BUTTON, relativeTime } from "./shared/format";
+import { TagList } from "./shared/tag_list";
+import { useDataFormat } from "./shared/use_data_format";
+import { useStoredSearch } from "./shared/use_stored_search";
+import { appBaseUrl, DANGER_BUTTON, DANGER_ICON_BUTTON, OUTLINE_BUTTON } from "./shared/format";
 import {
   ActionMenu,
   Badge,
@@ -109,7 +117,7 @@ const CATALOG_NAV = [
   { key: "schema", label: "Fields", icon: Braces, desc: "The fields every item stores." },
   { key: "items", label: "Items", icon: Rows3, desc: "Every item, keyed by its ID (SKU, slug or your own id)." },
   { key: "import", label: "Import", icon: FileUp, desc: "Add or update items from a CSV file." },
-  { key: "api", label: "API & personalization", icon: Code2, desc: "Keep the catalog in sync from your systems and use items in messages." },
+  { key: "api", label: "Messages & API", icon: Code2, desc: "Put items in messages, and keep the catalog up to date from your own systems." },
 ];
 
 const MANAGE = "campaign.data.manage";
@@ -145,7 +153,7 @@ function CreateCatalogDialog({ open, onOpenChange, onCreate, takenKeys }) {
       <DialogContent>
         <DialogHeader>
           <DialogTitle>New catalog</DialogTitle>
-          <DialogDescription>A list of products, articles, events or places to reference in messages.</DialogDescription>
+          <DialogDescription>A list of products, articles, events or places whose details you can put in messages.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
           <Field label="Catalog name" htmlFor="c-name">
@@ -158,7 +166,7 @@ function CreateCatalogDialog({ open, onOpenChange, onCreate, takenKeys }) {
                 <SelectContent>{KINDS.map((k) => <SelectItem key={k.value} value={k.value}>{k.label}</SelectItem>)}</SelectContent>
               </Select>
             </Field>
-            <Field label="API name" hint="Used in lookups and the API.">
+            <Field label="API name" hint="Used in message tags and the API.">
               <div className="rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-muted-foreground">{name.trim() ? key : "—"}</div>
             </Field>
           </div>
@@ -174,14 +182,41 @@ function CreateCatalogDialog({ open, onOpenChange, onCreate, takenKeys }) {
 
 const toDraft = (c) => ({ name: c.name, description: c.description, kind: c.kind, fields: c.fields, primaryField: c.primaryField ?? c.fields[0]?.key ?? "" });
 
-function ItemsSection({ catalog, canEdit, items, loading, onEdit, onDelete }) {
+const primaryOf = (catalog) => catalog.primaryField || catalog.fields[0]?.key;
+const itemLabel = (catalog, item) => recordLabel(catalog.fields, item.data, { primaryField: primaryOf(catalog), externalId: item.externalId });
+
+// Puts one item's details in a message: choose the item, copy the tags.
+function MessageTags({ catalog, projectId, firstItem }) {
+  const { fieldValue } = useDataFormat();
+  const [chosen, setChosen] = useState(null);
+  const item = chosen?.item || firstItem;
+  const load = async (search) =>
+    (await listCatalogItems(projectId, catalog.id, { search, searchField: primaryOf(catalog), limit: 20 }))?.map((i) => ({ id: i.id, label: itemLabel(catalog, i), sub: i.externalId, item: i }));
+
+  if (!item) return <p className="text-sm text-text-secondary">Add an item first. Its tags show up here.</p>;
+  return (
+    <div className="space-y-4">
+      <Field label="Item" className="sm:max-w-sm">
+        <SearchPicker value={chosen || { id: item.id, label: itemLabel(catalog, item) }} onChange={setChosen} load={load} emptyLabel="Newest item" searchPlaceholder="Search items…" ariaLabel="Item" />
+      </Field>
+      <TagList rows={catalog.fields.map((f) => ({ key: catalogTag(catalog, item.externalId, f.key), label: f.label, sample: fieldValue(f, item.data[f.key]) }))} />
+      <p className="text-xs text-text-secondary">Everyone gets the item you picked, with the details it has at the moment of sending.</p>
+    </div>
+  );
+}
+
+function ItemsSection({ catalog, projectId, canEdit, items, loading, stamp, onEdit, onDelete }) {
+  const { count, fieldValue, relativeTime } = useDataFormat();
   const [query, setQuery] = useState("");
-  const primary = catalog.primaryField || catalog.fields[0]?.key;
+  const primary = primaryOf(catalog);
+  const capped = items.length >= LIST_LIMIT;
+  const stored = useStoredSearch(capped ? query.trim() : "", (search) => listCatalogItems(projectId, catalog.id, { search, searchField: primary, limit: 500 }), stamp);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return items;
+    if (capped) return stored.rows;
     return items.filter((i) => `${i.externalId} ${Object.values(i.data).join(" ")}`.toLowerCase().includes(q));
-  }, [items, query]);
+  }, [items, query, capped, stored.rows]);
   const pager = usePagination(filtered, { resetKey: query });
 
   if (loading) return <LoadingArea size={44} panel label="Loading items" />;
@@ -193,12 +228,12 @@ function ItemsSection({ catalog, canEdit, items, loading, onEdit, onDelete }) {
       header: "Item",
       render: (i) => (
         <div className="flex min-w-0 flex-col">
-          <span className="truncate font-medium text-foreground">{recordLabel(catalog.fields, i.data, { primaryField: primary, externalId: i.externalId })}</span>
+          <span className="truncate font-medium text-foreground">{itemLabel(catalog, i)}</span>
           <span className="truncate font-mono text-xs text-text-tertiary">{i.externalId}</span>
         </div>
       ),
     },
-    ...extra.map((f) => ({ key: f.key, header: f.label, className: "max-w-[180px] truncate text-muted-foreground", render: (i) => formatValue(f, i.data[f.key]) })),
+    ...extra.map((f) => ({ key: f.key, header: f.label, className: "max-w-[180px] truncate text-muted-foreground", render: (i) => fieldValue(f, i.data[f.key]) })),
     { key: "updated", header: "Updated", className: "whitespace-nowrap text-muted-foreground", render: (i) => relativeTime(i.updatedAt) },
     {
       key: "actions",
@@ -221,47 +256,51 @@ function ItemsSection({ catalog, canEdit, items, loading, onEdit, onDelete }) {
   return (
     <div className="space-y-4">
       <Toolbar>
-        <SearchInput value={query} onChange={setQuery} placeholder="Search items…" />
+        <SearchInput value={query} onChange={setQuery} placeholder={capped ? "Search by ID or name…" : "Search items…"} />
       </Toolbar>
       <DataTable
         columns={columns}
         data={pager.pageItems}
         getRowKey={(i) => i.id}
         onRowClick={canEdit ? onEdit : undefined}
-        empty={
+        empty={stored.loading ? <LoadingArea size={40} label="Searching" className="py-8" /> : (
           <EmptyState
             icon={Rows3}
             title={query ? "No matches" : "No items yet"}
             description={query ? "Try a different search." : "Add an item, import a CSV, or push items through the API."}
             className="rounded-xl border border-border bg-surface-subtle"
           />
-        }
+        )}
       />
       <ListPagination {...pager} itemLabel="items" />
+      {capped ? <p className="text-xs text-text-secondary">Showing the newest {count(LIST_LIMIT)} of {count(catalog.itemCount)} items. Search finds the older ones.</p> : null}
     </div>
   );
 }
 
 function CatalogEditor({ record: catalog, projectId, userId, canEdit, onBack, onSave, onDelete, onPatch }) {
+  const { count: formatNumber, relativeTime } = useDataFormat();
   const [draft, setDraft] = useState(() => toDraft(catalog));
   const [saving, setSaving] = useState(false);
   const [items, setItems] = useState([]);
+  const [stamp, setStamp] = useState(0);
   const [itemsLoading, setItemsLoading] = useState(true);
   const [dialog, setDialog] = useState(null);
   const { section } = useWorkspaceUrl();
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
   const dirty = JSON.stringify({ ...draft, fields: sanitizeFields(draft.fields) }) !== JSON.stringify({ ...toDraft(catalog), fields: sanitizeFields(catalog.fields) }) || draft.fields.some((f) => f.isNew);
 
-  const loadItems = useCallback(async () => {
-    const rows = await listCatalogItems(projectId, catalog.id);
-    setItems(rows ?? []);
-    setItemsLoading(false);
-    return rows;
-  }, [projectId, catalog.id]);
+  // The list and the stored count, read again after a change whose result isn't known here.
+  const refresh = useCallback(async () => {
+    const [rows, fresh] = await Promise.all([listCatalogItems(projectId, catalog.id, { limit: LIST_LIMIT }), getCatalog(catalog.id)]);
+    if (rows) setItems(rows);
+    if (fresh) onPatch(catalog.id, { itemCount: fresh.itemCount, source: fresh.source, lastImportedAt: fresh.lastImportedAt });
+    setStamp((s) => s + 1);
+  }, [projectId, catalog.id, onPatch]);
 
   useEffect(() => {
     let alive = true;
-    listCatalogItems(projectId, catalog.id).then((rows) => {
+    listCatalogItems(projectId, catalog.id, { limit: LIST_LIMIT }).then((rows) => {
       if (!alive) return;
       setItems(rows ?? []);
       setItemsLoading(false);
@@ -299,19 +338,21 @@ function CatalogEditor({ record: catalog, projectId, userId, canEdit, onBack, on
         return false;
       }
       setItems((p) => p.map((i) => (i.id === saved.id ? saved : i)));
+      setStamp((s) => s + 1);
       toast.success("Item saved.");
       return true;
     }
     if (items.some((i) => i.externalId === externalId)) {
-      toast.error(`An item with ID ${externalId} already exists — edit it instead.`);
+      toast.error(`An item with ID ${externalId} already exists. Edit that one instead.`);
       return false;
     }
     const saved = await saveCatalogItem(projectId, catalog.id, { externalId, data });
     if (!saved) {
-      toast.error("Couldn't add the item.");
+      toast.error("Couldn't add the item. Is that ID already used?");
       return false;
     }
     setItems((p) => [saved, ...p]);
+    setStamp((s) => s + 1);
     onPatch(catalog.id, { itemCount: catalog.itemCount + 1 });
     toast.success("Item added.");
     return true;
@@ -321,19 +362,17 @@ function CatalogEditor({ record: catalog, projectId, userId, canEdit, onBack, on
     setItems((p) => p.filter((i) => i.id !== item.id));
     onPatch(catalog.id, { itemCount: Math.max(0, catalog.itemCount - 1) });
     if (await softDeleteCatalogItem(item.id)) {
+      setStamp((s) => s + 1);
       toast.success("Item deleted.");
     } else {
       toast.error("Couldn't delete the item.");
-      const rows = await loadItems();
-      if (rows) onPatch(catalog.id, { itemCount: rows.length });
+      await refresh();
     }
   };
 
-  const importRows = async (rows) => {
-    const out = await importCatalogItems(projectId, catalog.id, rows, { createdBy: userId });
-    if (!out) return null;
-    const rowsNow = await loadItems();
-    onPatch(catalog.id, { itemCount: rowsNow ? rowsNow.length : catalog.itemCount, source: "csv", lastImportedAt: new Date().toISOString() });
+  const importRows = async (rows, { columns, onProgress }) => {
+    const out = await importCatalogItems(projectId, catalog.id, rows, { createdBy: userId, columns, onProgress });
+    await refresh();
     return out;
   };
 
@@ -343,11 +382,11 @@ function CatalogEditor({ record: catalog, projectId, userId, canEdit, onBack, on
   -H "Authorization: Bearer gck_live_…" \\
   -H "Content-Type: application/json" \\
   -d '${JSON.stringify({ items: [{ external_id: "SKU-4821", ...sample }] }, null, 2).replace(/\n/g, "\n  ")}'`;
-  const exampleId = items[0]?.externalId || "SKU-4821";
 
   return (
     <>
       <EditorShell
+        dirty={dirty}
         back={{ label: "Back", onClick: onBack }}
         title={
           <InlineTitleInput value={draft.name} onChange={(e) => set("name")(e.target.value)} disabled={!canEdit} aria-label="Catalog name" placeholder="Untitled catalog" className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl" />
@@ -416,9 +455,11 @@ function CatalogEditor({ record: catalog, projectId, userId, canEdit, onBack, on
             {active === "items" ? (
               <ItemsSection
                 catalog={catalog}
+                projectId={projectId}
                 canEdit={canEdit}
                 items={items}
                 loading={itemsLoading}
+                stamp={stamp}
                 onEdit={(i) => setDialog({ item: i })}
                 onDelete={deleteItem}
               />
@@ -432,18 +473,11 @@ function CatalogEditor({ record: catalog, projectId, userId, canEdit, onBack, on
 
             {active === "api" ? (
               <div className="space-y-4">
-                <SectionCard title="Sync items" description="Upsert up to 500 items per request with a secret key that has the data:write scope. Items match on external_id.">
-                  <CodeBlock code={apiExample} />
+                <SectionCard title="Use in messages" description="Pick an item and paste a tag into an email, a text message or a subject line.">
+                  {itemsLoading ? <LoadingArea size={36} label="Loading items" className="py-6" /> : <MessageTags catalog={catalog} projectId={projectId} firstItem={items[0]} />}
                 </SectionCard>
-                <SectionCard title="Use in messages" description="Look an item up by its ID — for example from a tracked event's product id.">
-                  <div className="divide-y divide-border rounded-lg border border-border">
-                    {catalog.fields.map((f) => (
-                      <div key={f.key} className="flex items-center justify-between gap-3 px-3 py-2">
-                        <span className="text-sm text-foreground">{f.label}</span>
-                        <code className="font-mono text-xs text-muted-foreground">{`catalogs.${catalog.key}.${exampleId}.${f.key}`}</code>
-                      </div>
-                    ))}
-                  </div>
+                <SectionCard title="Send items from your own system" description="Up to 500 items per request, with a secret key that has the data:write scope. An item whose external_id is already here is updated.">
+                  <CodeBlock code={apiExample} />
                 </SectionCard>
               </div>
             ) : null}
@@ -471,6 +505,7 @@ export function CatalogsScreen() {
   const { projectId } = useProject();
   const { can } = useRbac();
   const canEdit = can(MANAGE);
+  const { count: formatNumber, countStat, relativeTime } = useDataFormat();
   const [catalogs, setCatalogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadedAt, setLoadedAt] = useState(0);
@@ -514,12 +549,12 @@ export function CatalogsScreen() {
   const stats = useMemo(() => {
     const weekAgo = loadedAt - 7 * 86_400_000;
     return [
-      { label: "Catalogs", value: formatNumber(catalogs.length) },
-      { label: "Items", value: formatNumber(catalogs.reduce((s, c) => s + c.itemCount, 0)) },
-      { label: "Updated this week", value: formatNumber(catalogs.filter((c) => c.lastImportedAt && Date.parse(c.lastImportedAt) >= weekAgo).length) },
-      { label: "Synced by API", value: formatNumber(catalogs.filter((c) => c.source === "api").length) },
+      { label: "Catalogs", value: countStat(catalogs.length) },
+      { label: "Items", value: countStat(catalogs.reduce((s, c) => s + c.itemCount, 0)) },
+      { label: "Updated this week", value: countStat(catalogs.filter((c) => c.lastImportedAt && Date.parse(c.lastImportedAt) >= weekAgo).length) },
+      { label: "Kept up to date by API", value: countStat(catalogs.filter((c) => c.source === "api").length) },
     ];
-  }, [catalogs, loadedAt]);
+  }, [catalogs, loadedAt, countStat]);
 
   const pager = usePagination(filtered, { resetKey: `${query}|${kindFilter}|${sourceFilter}` });
   const takenKeys = useMemo(() => new Set(catalogs.map((c) => c.key)), [catalogs]);
@@ -533,7 +568,10 @@ export function CatalogsScreen() {
     const created = await createCatalog(projectId, { ...input, id, createdBy: userId, metadata: { primaryField } });
     if (!created) {
       setCatalogs((p) => p.filter((c) => c.id !== id));
-      if (open) closeRecord();
+      if (open) {
+        forgetUnsaved();
+        closeRecord();
+      }
       toast.error("Couldn't create the catalog.");
       return null;
     }
@@ -569,7 +607,10 @@ export function CatalogsScreen() {
   const handleDelete = async (c) => {
     setDeleteTarget(null);
     setCatalogs((p) => p.filter((x) => x.id !== c.id));
-    if (c.id === recordId) closeRecord();
+    if (c.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (await softDeleteCatalog(c.id)) {
       toast.success(`Deleted ${c.name}.`);
     } else {
@@ -578,7 +619,7 @@ export function CatalogsScreen() {
     }
   };
 
-  const patchLocal = (id, patch) => setCatalogs((p) => p.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+  const patchLocal = useCallback((id, patch) => setCatalogs((p) => p.map((c) => (c.id === id ? { ...c, ...patch } : c))), []);
 
   const deleteDialog = (
     <Dialog open={!!deleteTarget} onOpenChange={(o) => !o && setDeleteTarget(null)}>
@@ -586,7 +627,7 @@ export function CatalogsScreen() {
         <DialogHeader>
           <DialogTitle>Delete catalog</DialogTitle>
           <DialogDescription>
-            Delete <span className="font-medium text-foreground">{deleteTarget?.name}</span> and its {formatNumber(deleteTarget?.itemCount)} items? Messages looking up <span className="font-mono">{deleteTarget?.key}</span> will stop finding them.
+            Delete <span className="font-medium text-foreground">{deleteTarget?.name}</span> and its {formatNumber(deleteTarget?.itemCount)} items? Tags that start with <span className="font-mono">catalogs.{deleteTarget?.key}</span> then show their fallback text, or nothing.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -658,7 +699,7 @@ export function CatalogsScreen() {
     <MainScreenWrapper>
       <ScreenHeader
         title="Catalogs"
-        description="Products, content and other items you reference in messages and recommendations."
+        description="Products, articles, events, places and other items whose details you can put in messages."
         actions={
           canEdit ? (
             <Button onClick={() => setCreateOpen(true)}>

@@ -8,6 +8,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
@@ -46,14 +47,13 @@ import {
 import {
   CURRENCIES,
   DANGER_ICON_BUTTON,
+  LIST_LIMIT,
   OUTLINE_BUTTON,
   PRODUCT_STATUS_MAP,
-  count,
-  money,
-  moneyShort,
   toFilterOptions,
 } from "./constants";
-import { ConfirmDialog, ListEmpty, ProductThumb } from "./commerce_ui";
+import { CapNote, ConfirmDialog, ListEmpty, ProductThumb } from "./commerce_ui";
+import { useCommerceFormat } from "./use_commerce_format";
 
 const STATUS_FILTER_OPTIONS = toFilterOptions(PRODUCT_STATUS_MAP, "All statuses");
 const STOCK_FILTER_OPTIONS = [
@@ -69,18 +69,20 @@ const PRODUCT_NAV = [
 ];
 
 const MANUAL = "manual";
-const EMPTY_FORM = { title: "", sku: "", storeId: MANUAL, price: "", inventory: "", categories: "", currency: "USD" };
+const EMPTY_FORM = { title: "", sku: "", storeId: MANUAL, price: "", inventory: "", categories: "" };
 
 const splitCategories = (text) => String(text || "").split(",").map((c) => c.trim()).filter(Boolean);
 const numOrNull = (v) => (v === "" || v == null ? null : Number(v));
 
-function stockBadge(p) {
-  if (p.inventory == null) return <span className="text-muted-foreground">Not tracked</span>;
-  if (p.inventory <= 0) return <Badge variant="danger">Out of stock</Badge>;
-  return <span className="tabular-nums text-muted-foreground">{count(p.inventory)}</span>;
+function StockBadge({ inventory }) {
+  const { count } = useCommerceFormat();
+  if (inventory == null) return <span className="text-muted-foreground">Not tracked</span>;
+  if (inventory <= 0) return <Badge variant="danger">Out of stock</Badge>;
+  return <span className="tabular-nums text-muted-foreground">{count(inventory)}</span>;
 }
 
 function AddProductDialog({ open, onOpenChange, stores, onCreate }) {
+  const { currency } = useCommerceFormat();
   const [form, setForm] = useState(EMPTY_FORM);
   const [pending, setPending] = useState(false);
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
@@ -96,7 +98,7 @@ function AddProductDialog({ open, onOpenChange, stores, onCreate }) {
       title: form.title.trim(),
       sku: form.sku.trim(),
       storeId: store ? store.id : null,
-      currency: store ? store.currency : form.currency,
+      currency: store ? store.currency : currency,
       price: Number(form.price) || 0,
       inventory: numOrNull(form.inventory),
       categories: splitCategories(form.categories),
@@ -134,7 +136,7 @@ function AddProductDialog({ open, onOpenChange, stores, onCreate }) {
             </Field>
           </div>
           <div className="grid grid-cols-2 gap-4">
-            <Field label="Price" htmlFor="p-price">
+            <Field label="Price" htmlFor="p-price" hint={`In ${stores.find((s) => s.id === form.storeId)?.currency || currency}. You can change the currency later.`}>
               <Input id="p-price" type="number" min="0" step="0.01" value={form.price} onChange={(e) => set("price")(e.target.value)} placeholder="0.00" />
             </Field>
             <Field label="Stock" htmlFor="p-stock" hint="Leave empty if you don't track it.">
@@ -199,6 +201,7 @@ function ProductEditor({ record, store, canEdit, onBack, onSave, onDelete }) {
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -312,6 +315,7 @@ function ProductEditor({ record, store, canEdit, onBack, onSave, onDelete }) {
 export function ProductsScreen() {
   const { projectId } = useProject();
   const canEdit = useCan("campaign.commerce.edit");
+  const { count, countStat, currency, money, moneyStat, otherTotals } = useCommerceFormat();
   const [products, setProducts] = useState([]);
   const [stores, setStores] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -327,7 +331,7 @@ export function ProductsScreen() {
   useEffect(() => {
     if (!projectId) return;
     let alive = true;
-    Promise.all([listProducts(projectId, { limit: 5000 }), listStores(projectId)]).then(([rows, storeRows]) => {
+    Promise.all([listProducts(projectId, { limit: LIST_LIMIT }), listStores(projectId)]).then(([rows, storeRows]) => {
       if (!alive) return;
       setProducts(rows ?? []);
       setStores(storeRows ?? []);
@@ -369,14 +373,14 @@ export function ProductsScreen() {
     const active = products.filter((p) => p.status === "active").length;
     const outOfStock = products.filter((p) => p.inventory != null && p.inventory <= 0).length;
     const tracked = products.filter((p) => p.inventory != null && p.inventory > 0);
-    const value = totalInPrimaryCurrency(tracked, (p) => p.price * p.inventory);
+    const value = totalInPrimaryCurrency(tracked, (p) => p.price * p.inventory, { currency });
     return [
-      { label: "Products", value: count(products.length), footer: `${count(stores.length)} stores` },
-      { label: "Active", value: count(active), footer: "Eligible for blocks" },
-      { label: "Out of stock", value: count(outOfStock) },
-      { label: "Inventory value", value: moneyShort(value.total, value.currency), footer: value.excluded ? `${count(value.excluded)} in other currencies not included` : "Tracked stock at list price" },
+      { label: "Products", value: countStat(products.length), footer: `${count(stores.length)} stores` },
+      { label: "Active", value: countStat(active), footer: "Eligible for blocks" },
+      { label: "Out of stock", value: countStat(outOfStock) },
+      { label: "Inventory value", value: moneyStat(value.total, value.currency), footer: otherTotals(value) || "Tracked stock at list price" },
     ];
-  }, [products, stores]);
+  }, [products, stores, currency, count, countStat, moneyStat, otherTotals]);
 
   const pager = usePagination(filtered, { resetKey: `${query}|${storeFilter}|${categoryFilter}|${statusFilter}|${stockFilter}` });
 
@@ -441,7 +445,10 @@ export function ProductsScreen() {
   const handleDelete = async (p) => {
     setDeleteTarget(null);
     setProducts((prev) => prev.filter((x) => x.id !== p.id));
-    if (String(p.id) === recordId) closeRecord();
+    if (String(p.id) === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (await softDeleteProduct(p.id)) {
       toast.success(`Deleted "${p.title}".`);
     } else {
@@ -514,7 +521,7 @@ export function ProductsScreen() {
         </>
       ),
     },
-    { key: "stock", header: "Stock", render: stockBadge },
+    { key: "stock", header: "Stock", render: (p) => <StockBadge inventory={p.inventory} /> },
     { key: "status", header: "Status", className: "whitespace-nowrap", render: (p) => <StatusPill status={p.status} map={PRODUCT_STATUS_MAP} /> },
     {
       key: "actions",
@@ -580,7 +587,7 @@ export function ProductsScreen() {
               <ListEmpty
                 icon={Package}
                 title={filtersActive ? "No matches" : "No products yet"}
-                description={filtersActive ? "Try a different search or filter." : "Products arrive when a connected store sends product webhooks. You can also add one by hand."}
+                description={filtersActive ? "Try a different search or filter." : "Products arrive when you import from a connected store, and stay up to date from there. You can also add one by hand."}
                 action={
                   filtersActive ? (
                     <Button variant="outline" className={OUTLINE_BUTTON} onClick={clearFilters}>Clear filters</Button>
@@ -594,6 +601,7 @@ export function ProductsScreen() {
             }
           />
           <ListPagination {...pager} itemLabel="products" />
+          <CapNote shown={products.length} itemLabel="products" />
         </div>
       )}
 

@@ -40,6 +40,7 @@ import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
+import { listForms } from "@/lib/supabase/forms";
 import { listLists } from "@/lib/supabase/lists";
 import { createAutomation, getAutomation, listAutomations, softDeleteAutomation } from "@/lib/supabase/automations";
 import { pauseAutomation, publishAutomation } from "@/lib/automations/client";
@@ -59,6 +60,8 @@ import {
   formatNumber,
   formatPercent,
 } from "./constants";
+import { statValue } from "@/components/internal/shared/stat_value";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 
 const CATEGORY_FILTER_OPTIONS = [{ value: "all", label: "All triggers" }, ...TRIGGER_CATEGORIES.map((c) => ({ value: c, label: c }))];
 
@@ -204,6 +207,7 @@ export function AutomationListScreen({ kind }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [lists, setLists] = useState([]);
+  const [forms, setForms] = useState([]);
   const [userId, setUserId] = useState(null);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -223,6 +227,7 @@ export function AutomationListScreen({ kind }) {
       setLoading(false);
     });
     listLists(projectId).then((data) => alive && setLists(data ?? []));
+    listForms(projectId).then((data) => alive && setForms(data ?? []));
     getUser().then((u) => alive && setUserId(u?.id ?? null));
     return () => {
       alive = false;
@@ -247,10 +252,10 @@ export function AutomationListScreen({ kind }) {
     return rows.filter((a) => {
       if (statusFilter !== "all" && a.status !== statusFilter) return false;
       if (categoryFilter !== "all" && triggerCatalogEntry(a.trigger)?.category !== categoryFilter) return false;
-      if (q && !`${a.name} ${a.description} ${describeTrigger(a.trigger, { lists })}`.toLowerCase().includes(q)) return false;
+      if (q && !`${a.name} ${a.description} ${describeTrigger(a.trigger, { lists, forms })}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [rows, query, statusFilter, categoryFilter, lists]);
+  }, [rows, query, statusFilter, categoryFilter, lists, forms]);
 
   const stats = useMemo(() => {
     const live = rows.filter((a) => a.status !== "archived");
@@ -261,7 +266,7 @@ export function AutomationListScreen({ kind }) {
       { label: copy.title, value: formatNumber(live.length), footer: `${live.filter((a) => a.status === "active").length} active` },
       { label: "Enrolled", value: formatNumber(enrolled), footer: "All-time contacts entered" },
       { label: "In progress", value: formatNumber(sum("inProgress")), footer: `${formatNumber(sum("completed"))} completed` },
-      { label: "Conversion", value: enrolled ? formatPercent(converted / enrolled) : "—", footer: `${formatNumber(converted)} reached a goal` },
+      { label: "Conversion", value: enrolled ? statValue(formatPercent(converted / enrolled)) : "—", footer: `${formatNumber(converted)} reached a goal` },
     ];
   }, [rows, copy.title]);
 
@@ -344,7 +349,10 @@ export function AutomationListScreen({ kind }) {
       return;
     }
     setRows((p) => p.filter((r) => r.id !== target.id));
-    if (target.id === recordId) closeRecord();
+    if (target.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success(`Deleted “${target.name}”.`);
   };
 
@@ -404,7 +412,7 @@ export function AutomationListScreen({ kind }) {
         return (
           <span className="flex items-center gap-2 text-sm text-muted-foreground">
             {Icon ? <Icon className="h-3.5 w-3.5 shrink-0 text-text-tertiary" /> : null}
-            <span className="max-w-56 truncate">{describeTrigger(a.trigger, { lists })}</span>
+            <span className="max-w-56 truncate">{describeTrigger(a.trigger, { lists, forms })}</span>
           </span>
         );
       },

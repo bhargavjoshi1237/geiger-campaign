@@ -5,11 +5,10 @@ import { toast } from "sonner";
 import {
   Activity,
   FileText,
-  KeyRound,
+  History,
   Loader2,
   Pencil,
   Plus,
-  RefreshCw,
   ShoppingCart,
   Store,
   Unplug,
@@ -20,16 +19,17 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
-import { apiGet, apiPost } from "@/lib/api/client";
+import { apiDelete, apiGet } from "@/lib/api/client";
 import { getUser } from "@/lib/supabase/user";
-import { DEFAULT_STORE_SETTINGS, createStore, listStores, softDeleteStore, updateStore } from "@/lib/supabase/stores";
+import { DEFAULT_STORE_SETTINGS, createStore, getStore, listStores, softDeleteStore, updateStore } from "@/lib/supabase/stores";
 import { countProducts } from "@/lib/supabase/products";
 import { countOrders } from "@/lib/supabase/orders";
-import { listCarts } from "@/lib/supabase/carts";
-import { listTrackedEvents } from "@/lib/supabase/tracked_events";
-import { CUSTOM_EVENT_EXAMPLE, PLATFORM_KEYS, platformInfo } from "@/lib/commerce/platforms";
+import { countCarts } from "@/lib/supabase/carts";
+import { countTrackedEvents } from "@/lib/supabase/tracked_events";
+import { PLATFORM_KEYS, platformInfo } from "@/lib/commerce/platforms";
 import {
   Badge,
   Button,
@@ -66,20 +66,22 @@ import {
   OUTLINE_BUTTON,
   PLATFORM_MAP,
   STORE_STATUS_MAP,
-  count,
   daysAgoIso,
-  formatDateTime,
-  relativeTime,
   toFilterOptions,
 } from "./constants";
 import { ConfirmDialog, CopyField, ListEmpty, ReadOnly } from "./commerce_ui";
+import { ApiConnectForm } from "./stores/connect_form";
+import { ApiStatus, ConnectionSection, SecretSetup, TopicList } from "./stores/connection_section";
+import { StoreImport } from "./stores/store_import";
+import { useCommerceFormat } from "./use_commerce_format";
 
 const PLATFORM_FILTER_OPTIONS = toFilterOptions(PLATFORM_MAP, "All platforms");
 const STATUS_FILTER_OPTIONS = toFilterOptions(STORE_STATUS_MAP, "All statuses");
 
 const STORE_NAV = [
   { key: "details", label: "Details", icon: FileText, desc: "Store name, storefront domain and currency." },
-  { key: "connection", label: "Connection", icon: Webhook, desc: "Where the store sends events and the secret that signs them." },
+  { key: "connection", label: "Connection", icon: Webhook, desc: "The store's API keys, its webhooks, and setup by hand." },
+  { key: "history", label: "Import history", icon: History, desc: "Bring in the products, customers and orders the store already has." },
   { key: "sync", label: "Sync status", icon: Activity, desc: "What has arrived from this store, and when." },
   { key: "recovery", label: "Cart recovery", icon: ShoppingCart, desc: "When an idle cart counts as abandoned." },
 ];
@@ -94,101 +96,25 @@ const EVENT_LABELS = {
   order_cancelled: "Cancellations",
 };
 
-const EMPTY_FORM = { name: "", platform: "shopify", domain: "", currency: "USD" };
+const EMPTY_FORM = { name: "", platform: "shopify", domain: "", currency: "" };
 
-// Shows a freshly generated secret once, with what to do with it.
-function SecretReveal({ secret }) {
-  return (
-    <div className="space-y-2 rounded-lg border border-amber-500/20 bg-amber-500/10 p-3">
-      <p className="text-xs font-medium text-amber-600 dark:text-amber-400">Copy this secret now — it isn&apos;t shown again.</p>
-      <CopyField value={secret} label="Signing secret" />
-    </div>
-  );
-}
-
-function TopicList({ platform }) {
-  const info = platformInfo(platform);
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {info.topics.map((t) => (
-        <code key={t} className="rounded-md border border-border bg-surface-card px-1.5 py-0.5 font-mono text-[11px] text-text-secondary">
-          {t}
-        </code>
-      ))}
-    </div>
-  );
-}
-
-// Step 2 of connecting, and the Connection section: generate / paste the secret for one store.
-function SecretSetup({ projectId, store, connection, onConnection, canEdit, compact = false }) {
-  const info = platformInfo(store.platform);
-  const [pasted, setPasted] = useState("");
-  const [pending, setPending] = useState(false);
-  const [revealed, setRevealed] = useState("");
-
-  const submit = async () => {
-    setPending(true);
-    const res = await apiPost(
-      `/api/projects/${projectId}/commerce/stores/${store.id}/connection`,
-      info.secretSource === "store" ? { secret: pasted.trim() } : {},
-    );
-    setPending(false);
-    if (!res.ok) {
-      toast.error(res.error);
-      return;
-    }
-    setPasted("");
-    setRevealed(res.data.secret || "");
-    onConnection(res.data);
-    toast.success(info.secretSource === "store" ? "Signing secret saved." : connection?.configured ? "Secret rotated." : "Signing secret generated.");
-  };
-
-  if (info.secretSource === "store") {
-    return (
-      <div className="space-y-3">
-        <Field label="Shopify webhook signing secret" htmlFor={`secret-${store.id}`} hint="Shown in Shopify admin under Settings → Notifications → Webhooks.">
-          <div className="flex items-center gap-2">
-            <Input id={`secret-${store.id}`} value={pasted} onChange={(e) => setPasted(e.target.value)} placeholder={connection?.configured ? `Replace •••• ${connection.hint}` : "Paste the secret"} className="font-mono text-xs" disabled={!canEdit} />
-            <Button variant="outline" className={OUTLINE_BUTTON} disabled={!canEdit || pending || pasted.trim().length < 16} onClick={submit}>
-              {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />} Save
-            </Button>
-          </div>
-        </Field>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-3">
-      {revealed ? <SecretReveal secret={revealed} /> : null}
-      {!revealed && !compact ? (
-        <p className="text-xs text-text-secondary">
-          {connection?.configured
-            ? "Rotating issues a new secret and stops accepting events signed with the old one."
-            : "Generate the secret your store signs every request with."}
-        </p>
-      ) : null}
-      {!revealed ? (
-        <Button variant="outline" className={OUTLINE_BUTTON} disabled={!canEdit || pending} onClick={submit}>
-          {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-          {connection?.configured ? "Rotate secret" : "Generate secret"}
-        </Button>
-      ) : null}
-    </div>
-  );
-}
-
-function ConnectStoreDialog({ open, onOpenChange, projectId, onCreate, onDone }) {
+// Name the store, then connect it: API keys first, with setup by hand as the way out.
+function ConnectStoreDialog({ open, onOpenChange, projectId, onCreate, onDone, onStoreChanged }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [creating, setCreating] = useState(false);
   const [store, setStore] = useState(null);
   const [connection, setConnection] = useState(null);
+  const [byHand, setByHand] = useState(false);
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+  // The workspace's own currency until another one is picked.
+  const { currency: home } = useCommerceFormat();
+  const currency = form.currency || home;
 
   const reset = () => {
     setForm(EMPTY_FORM);
     setStore(null);
     setConnection(null);
+    setByHand(false);
   };
 
   const close = (next) => {
@@ -205,7 +131,7 @@ function ConnectStoreDialog({ open, onOpenChange, projectId, onCreate, onDone })
       return;
     }
     setCreating(true);
-    const created = await onCreate({ ...form, name: form.name.trim(), domain: form.domain.trim() });
+    const created = await onCreate({ ...form, currency, name: form.name.trim(), domain: form.domain.trim() });
     if (!created) {
       setCreating(false);
       return;
@@ -218,27 +144,57 @@ function ConnectStoreDialog({ open, onOpenChange, projectId, onCreate, onDone })
   };
 
   const info = platformInfo(store?.platform || form.platform);
+  const withApi = connection?.apiSupported && !byHand;
+  const intro = !store
+    ? "Products, carts and orders arrive in Geiger as they happen."
+    : connection?.api
+      ? `${connection.api.webhooks.failed.length ? "The keys work, but not every webhook could be created, so new activity doesn't all arrive yet." : "New activity now arrives on its own."} You can also bring in what the store already has.`
+      : withApi
+        ? "Geiger creates the webhooks for you. It needs API keys you make in your store."
+        : info.setup;
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{store ? `Connect ${store.name}` : "Connect store"}</DialogTitle>
-          <DialogDescription>
-            {store ? info.setup : "Your store pushes products, carts and orders to Geiger over signed webhooks."}
-          </DialogDescription>
+          <DialogDescription>{intro}</DialogDescription>
         </DialogHeader>
 
-        {store ? (
+        {store && !connection ? (
+          <p className="text-sm text-text-secondary">Couldn&apos;t load the connection. Open the store&apos;s Connection section to try again.</p>
+        ) : store && connection.api ? (
+          <div className="grid gap-6">
+            <ApiStatus connection={connection} />
+            <StoreImport projectId={projectId} store={store} connected allOrders={connection.api.allOrders} canEdit bare={false} />
+          </div>
+        ) : store && withApi ? (
+          <div className="grid gap-4">
+            <ApiConnectForm
+              projectId={projectId}
+              store={store}
+              onConnected={(next) => {
+                setConnection(next);
+                onStoreChanged(store.id);
+              }}
+            />
+            <div className="border-t border-border pt-3">
+              <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => setByHand(true)}>Can&apos;t make API keys? Set up by hand</Button>
+            </div>
+          </div>
+        ) : store ? (
           <div className="grid gap-4">
             <Field label="Ingest URL">
-              {connection ? <CopyField value={connection.ingestUrl} label="Ingest URL" /> : <p className="text-sm text-text-secondary">Couldn&apos;t load the ingest URL. Open the store&apos;s Connection section to retry.</p>}
+              <CopyField value={connection.ingestUrl} label="Ingest URL" />
             </Field>
             <Field label={store.platform === "custom" ? "Event types" : "Webhook topics"}>
-              <TopicList platform={store.platform} />
+              <TopicList topics={info.topics} />
             </Field>
-            {connection ? (
-              <SecretSetup projectId={projectId} store={store} connection={connection} onConnection={setConnection} canEdit compact />
+            <SecretSetup projectId={projectId} store={store} connection={connection} onConnection={setConnection} canEdit compact />
+            {connection.apiSupported ? (
+              <div className="border-t border-border pt-3">
+                <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => setByHand(false)}>Use API keys instead</Button>
+              </div>
             ) : null}
           </div>
         ) : (
@@ -256,10 +212,10 @@ function ConnectStoreDialog({ open, onOpenChange, projectId, onCreate, onDone })
                 </Select>
               </Field>
               <Field label="Currency">
-                <Select value={form.currency} onValueChange={set("currency")}>
+                <Select value={currency} onValueChange={set("currency")}>
                   <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {CURRENCIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                    {[...new Set([home, ...CURRENCIES])].map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </Field>
@@ -287,95 +243,43 @@ function ConnectStoreDialog({ open, onOpenChange, projectId, onCreate, onDone })
   );
 }
 
-function ConnectionSection({ projectId, store, canEdit }) {
-  const [connection, setConnection] = useState(null);
-  const [error, setError] = useState("");
-  const info = platformInfo(store.platform);
-
-  useEffect(() => {
-    let alive = true;
-    apiGet(`/api/projects/${projectId}/commerce/stores/${store.id}/connection`).then((res) => {
-      if (!alive) return;
-      if (res.ok) setConnection(res.data);
-      else setError(res.error);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [projectId, store.id]);
-
-  if (!connection && !error) return <LoadingArea size={40} label="Loading connection" panel />;
-
-  return (
-    <div className="space-y-6">
-      <SectionCard bare title="Endpoint & secret" description="Point your store's webhooks here and keep the signing secret in sync.">
-        {error ? (
-          <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-        ) : (
-          <div className="grid gap-5">
-            <Field label="Ingest URL" hint="Every webhook and event for this store is POSTed here.">
-              <CopyField value={connection.ingestUrl} label="Ingest URL" />
-            </Field>
-            <SettingsList className="border-t border-border pt-4">
-              <SettingRow
-                title="Signing secret"
-                description={
-                  connection.configured
-                    ? `Ends in ${connection.hint} · set ${formatDateTime(connection.rotatedAt)} · verified via ${connection.signatureHeader}`
-                    : "Not set — the ingest URL rejects every request until it is."
-                }
-                control={connection.configured ? <Badge variant="success">Set</Badge> : <Badge variant="warning">Missing</Badge>}
-              />
-            </SettingsList>
-            <SecretSetup projectId={projectId} store={store} connection={connection} onConnection={setConnection} canEdit={canEdit} />
-          </div>
-        )}
+// Importing needs API keys; custom stores send their past as events instead.
+function HistorySection({ projectId, store, canEdit }) {
+  if (store.platform === "custom") {
+    return (
+      <SectionCard bare title="Past orders" description="A custom store has no API to read, so your backend sends its past.">
+        <p className="text-sm text-text-secondary">
+          Post your products and orders to the ingest URL with their real dates. Orders placed more than three days ago are stored without starting automations, and sending the same order twice adds no copy. See Connection for the format.
+        </p>
       </SectionCard>
-
-      <SectionCard title="Setup" description={info.setup}>
-        <div className="space-y-4">
-          <TopicList platform={store.platform} />
-          {store.platform === "custom" ? (
-            <div className="space-y-2">
-              <p className="text-xs text-text-secondary">
-                Example body — send one event, or up to 100 as <code className="font-mono">{"{ \"events\": [...] }"}</code>. Products and orders are matched on your ids, so re-sending is safe.
-              </p>
-              <pre className="overflow-x-auto rounded-lg border border-border bg-surface-card p-3 font-mono text-[11px] leading-relaxed text-text-secondary">
-                {JSON.stringify(CUSTOM_EVENT_EXAMPLE, null, 2)}
-              </pre>
-            </div>
-          ) : null}
-        </div>
-      </SectionCard>
-    </div>
-  );
+    );
+  }
+  const api = store.connection?.connectedAt ? store.connection : null;
+  return <StoreImport projectId={projectId} store={store} connected={Boolean(api)} allOrders={api?.allOrders !== false} canEdit={canEdit} />;
 }
 
 function SyncSection({ projectId, store, draft, set, canEdit }) {
+  const { count, formatDateTime, relativeTime } = useCommerceFormat();
   const [stats, setStats] = useState(null);
 
   useEffect(() => {
     let alive = true;
-    const since30 = daysAgoIso(30);
+    const names = Object.keys(EVENT_LABELS);
     const since7 = daysAgoIso(7);
     Promise.all([
       countProducts(projectId, { storeId: store.id }),
-      countOrders(projectId, { storeId: store.id, since: since30 }),
-      listCarts(projectId, { storeId: store.id, statuses: ["active", "abandoned"] }),
-      listTrackedEvents(projectId, { source: "commerce", since: since7, limit: 2000 }),
-    ]).then(([products, orders, carts, events]) => {
+      countOrders(projectId, { storeId: store.id, since: daysAgoIso(30) }),
+      countCarts(projectId, { storeId: store.id, status: "active" }),
+      countCarts(projectId, { storeId: store.id, status: "abandoned" }),
+      ...names.map((name) => countTrackedEvents(projectId, { name, source: "commerce", since: since7, storeId: store.id })),
+    ]).then(([products, orders, active, abandoned, ...events]) => {
       if (!alive) return;
-      const byName = {};
-      for (const e of events || []) {
-        if (e.properties?.store_id !== store.id) continue;
-        byName[e.name] = (byName[e.name] || 0) + 1;
-      }
       setStats({
         products: products ?? 0,
         orders: orders ?? 0,
-        active: (carts || []).filter((c) => c.status === "active").length,
-        abandoned: (carts || []).filter((c) => c.status === "abandoned").length,
-        byName,
+        active: active ?? 0,
+        abandoned: abandoned ?? 0,
+        byName: Object.fromEntries(names.map((name, i) => [name, events[i] ?? 0])),
       });
     });
     return () => {
@@ -389,7 +293,7 @@ function SyncSection({ projectId, store, draft, set, canEdit }) {
         <SettingsList>
           <SettingRow
             title="Status"
-            description={store.status === "pending" ? "No events have arrived yet." : store.lastEventType ? `Last event: ${store.lastEventType.replace(/_/g, " ")}` : "Receiving events."}
+            description={store.lastEventType ? `Last event: ${store.lastEventType.replace(/_/g, " ")}` : "No events have arrived yet."}
             control={<StatusPill status={store.status} map={STORE_STATUS_MAP} />}
           />
           <SettingRow title="Last event received" description={formatDateTime(store.lastEventAt)} control={<ReadOnly>{relativeTime(store.lastEventAt)}</ReadOnly>} />
@@ -453,7 +357,8 @@ const toDraft = (s) => ({
   settings: { ...DEFAULT_STORE_SETTINGS, ...(s.settings || {}) },
 });
 
-function StoreEditor({ projectId, record, canEdit, onBack, onSave, onDelete, onOpenRecipes }) {
+function StoreEditor({ projectId, record, canEdit, onBack, onSave, onDelete, onOpenRecipes, onStoreChanged }) {
+  const { relativeTime } = useCommerceFormat();
   const [draft, setDraft] = useState(() => toDraft(record));
   const [saving, setSaving] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
@@ -476,6 +381,7 @@ function StoreEditor({ projectId, record, canEdit, onBack, onSave, onDelete, onO
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -540,7 +446,9 @@ function StoreEditor({ projectId, record, canEdit, onBack, onSave, onDelete, onO
             </SectionCard>
           ) : null}
 
-          {active === "connection" ? <ConnectionSection projectId={projectId} store={record} canEdit={canEdit} /> : null}
+          {active === "connection" ? <ConnectionSection projectId={projectId} store={record} canEdit={canEdit} onStoreChanged={onStoreChanged} /> : null}
+
+          {active === "history" ? <HistorySection projectId={projectId} store={record} canEdit={canEdit} /> : null}
 
           {active === "sync" ? <SyncSection projectId={projectId} store={record} draft={draft} set={set} canEdit={canEdit} /> : null}
 
@@ -577,6 +485,7 @@ function StoreEditor({ projectId, record, canEdit, onBack, onSave, onDelete, onO
 
 export function StoresScreen() {
   const { projectId } = useProject();
+  const { count, countStat, relativeTime } = useCommerceFormat();
   const canEdit = useCan("campaign.commerce.edit");
   const [stores, setStores] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -629,12 +538,12 @@ export function StoresScreen() {
     const orders = values.reduce((sum, c) => sum + c.orders, 0);
     const attention = stores.filter((s) => s.status !== "connected").length;
     return [
-      { label: "Stores", value: count(stores.length), footer: `${count(stores.filter((s) => s.status === "connected").length)} receiving events` },
-      { label: "Products synced", value: count(products) },
-      { label: "Orders (30d)", value: count(orders) },
-      { label: "Needs attention", value: count(attention), footer: "Awaiting events or erroring" },
+      { label: "Stores", value: countStat(stores.length), footer: `${count(stores.filter((s) => s.status === "connected").length)} connected` },
+      { label: "Products synced", value: countStat(products) },
+      { label: "Orders (30d)", value: countStat(orders) },
+      { label: "Needs attention", value: countStat(attention), footer: "Not connected yet, or with a problem" },
     ];
-  }, [stores, counts]);
+  }, [stores, counts, count, countStat]);
 
   const pager = usePagination(filtered, { resetKey: `${query}|${platformFilter}|${statusFilter}` });
 
@@ -679,10 +588,21 @@ export function StoresScreen() {
     return saved;
   };
 
+  // The server changed the row (keys, currency, status): read it again.
+  const refreshStore = async (id) => {
+    const fresh = await getStore(projectId, id);
+    if (fresh) setStores((p) => p.map((s) => (s.id === id ? fresh : s)));
+  };
+
   const handleDelete = async (s) => {
     setDeleteTarget(null);
     setStores((p) => p.filter((x) => x.id !== s.id));
-    if (String(s.id) === recordId) closeRecord();
+    if (String(s.id) === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
+    // Takes Geiger's webhooks out of the store while the keys still exist.
+    if (s.connection?.connectedAt) await apiDelete(`/api/projects/${projectId}/commerce/stores/${s.id}/connection`);
     if (await softDeleteStore(s.id)) {
       toast.success(`Disconnected ${s.name}.`);
     } else {
@@ -698,7 +618,7 @@ export function StoresScreen() {
       title="Disconnect store"
       description={
         <>
-          Disconnect <span className="font-medium text-foreground">{deleteTarget?.name}</span>? Its webhooks are rejected from now on. Products, orders and carts already received stay in Geiger.
+          Disconnect <span className="font-medium text-foreground">{deleteTarget?.name}</span>? Its events are refused from now on and its API keys are forgotten. Products, orders and carts already received stay in Geiger.
         </>
       }
       confirmLabel="Disconnect"
@@ -720,6 +640,7 @@ export function StoresScreen() {
           onSave={handleSave}
           onDelete={setDeleteTarget}
           onOpenRecipes={() => setTab("Recipes")}
+          onStoreChanged={refreshStore}
         />
         {deleteDialog}
       </>
@@ -832,6 +753,7 @@ export function StoresScreen() {
         projectId={projectId}
         onCreate={handleCreate}
         onDone={(s) => openRecord(String(s.id))}
+        onStoreChanged={refreshStore}
       />
       {deleteDialog}
     </MainScreenWrapper>

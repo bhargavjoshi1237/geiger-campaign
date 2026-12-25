@@ -20,7 +20,6 @@ import {
   SettingRow,
   SettingsList,
   StatusPill,
-  Switch,
   Textarea,
 } from "@geiger/ui";
 import { CHANNEL_META, defaultSettings, LIMITS, META_SCOPES } from "@/lib/social/accounts/catalog";
@@ -36,6 +35,8 @@ import {
   windowCopy,
   windowState,
 } from "./view_model";
+import { shown } from "@/lib/settings/current_locale";
+import { sameData } from "@/lib/workspace/same_data";
 
 // Sections of the social account editor: overview + health, automation guardrails, conversation starters,
 // recent activity and a real test send. Each section owns its draft and saves through the social routes.
@@ -172,8 +173,8 @@ export function OverviewSection({ connection, now, canManage, checking, onCheck,
         <SectionCard title="Profile" description="As the platform reported it on the last check.">
           <div className="divide-y divide-border">
             {h.profile.username ? <Row label="Username">@{h.profile.username}</Row> : null}
-            {h.profile.followers != null ? <Row label="Followers">{Number(h.profile.followers).toLocaleString("en-US")}</Row> : null}
-            {h.profile.mediaCount != null ? <Row label="Posts">{Number(h.profile.mediaCount).toLocaleString("en-US")}</Row> : null}
+            {h.profile.followers != null ? <Row label="Followers">{shown().number(Number(h.profile.followers))}</Row> : null}
+            {h.profile.mediaCount != null ? <Row label="Posts">{shown().number(Number(h.profile.mediaCount))}</Row> : null}
           </div>
         </SectionCard>
       ) : null}
@@ -226,7 +227,7 @@ export function GuardrailsSection({ connection, canManage, onSave }) {
   const [draft, setDraft] = useState(initial);
   const [saving, setSaving] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
+  const dirty = !sameData(draft, initial);
 
   const save = async () => {
     setSaving(true);
@@ -337,7 +338,7 @@ export function StartersSection({ connection, now, canManage, onSave }) {
   const [draft, setDraft] = useState(initial);
   const [saving, setSaving] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
+  const dirty = !sameData(draft, initial);
   const sync = connection.health?.profileSync;
   const meta = channel === "instagram" || channel === "messenger";
 
@@ -494,7 +495,7 @@ export function ActivitySection({ projectId, conversations, deliveries, now }) {
     { key: "source", header: "Source", className: "whitespace-nowrap capitalize text-muted-foreground", render: (d) => d.sourceType },
     { key: "status", header: "Status", render: (d) => <StatusPill status={d.status} map={MESSAGE_STATUS_MAP} /> },
     { key: "detail", header: "Detail", className: "max-w-xs text-xs text-text-secondary", render: (d) => (d.blockedBy ? BLOCKED_COPY[d.blockedBy] || d.blockedBy : d.error || (d.tag ? `Tag ${d.tag}` : "—")) },
-    { key: "cost", header: "Cost", align: "right", className: "tabular-nums text-muted-foreground", render: (d) => (d.cost ? `${d.cost.toFixed(4)} ${d.currency}` : "—") },
+    { key: "cost", header: "Cost", align: "right", className: "tabular-nums text-muted-foreground", render: (d) => (d.cost ? `${shown().number(d.cost, { minimumFractionDigits: 4, maximumFractionDigits: 4 })} ${d.currency}` : "—") },
   ];
 
   return (

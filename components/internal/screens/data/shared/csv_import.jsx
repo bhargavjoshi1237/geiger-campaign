@@ -16,7 +16,7 @@ import {
 } from "@geiger/ui";
 import { parseCsv } from "@/lib/data/csv";
 import { validateData } from "@/lib/data/fields";
-import { formatNumber } from "./format";
+import { useDataFormat } from "./use_data_format";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const IGNORE = "__ignore";
@@ -43,13 +43,16 @@ function autoMap(headers, fields, { idLabel, withContact }) {
   return map;
 }
 
-// CSV import with column mapping and validation; only valid rows are sent to onImport(rows).
-// rows: [{ externalId, contactEmail, data }] -> Promise<{ imported, failed, unmatched? } | null>
+// CSV import with column mapping and validation; only valid rows are sent to onImport(rows, options).
+// rows: [{ externalId, contactEmail, data }], options: { columns, hasEmail, onProgress }
+//   -> Promise<{ imported, failed, duplicates?, unmatched? } | null>
 export function CsvImport({ fields, idLabel = "External ID", idRequired = false, withContact = false, onImport, disabled = false }) {
+  const { count: formatNumber } = useDataFormat();
   const [file, setFile] = useState(null);
   const [parsed, setParsed] = useState(null);
   const [mapping, setMapping] = useState({});
   const [importing, setImporting] = useState(false);
+  const [progress, setProgress] = useState(null);
   const [result, setResult] = useState(null);
 
   const pick = async (event) => {
@@ -98,9 +101,15 @@ export function CsvImport({ fields, idLabel = "External ID", idRequired = false,
 
   const run = async () => {
     if (!checked.rows.length) return;
+    const targets = Object.values(mapping);
     setImporting(true);
-    const out = await onImport(checked.rows);
+    const out = await onImport(checked.rows, {
+      columns: fields.map((f) => f.key).filter((key) => targets.includes(key)),
+      hasEmail: targets.includes(EMAIL),
+      onProgress: (done, total) => setProgress({ done, total }),
+    });
     setImporting(false);
+    setProgress(null);
     if (!out) {
       toast.error("Couldn't import the file.");
       return;
@@ -119,7 +128,7 @@ export function CsvImport({ fields, idLabel = "External ID", idRequired = false,
 
   return (
     <div className="space-y-5">
-      <Field label="CSV file" hint={`First row is the header. Rows with a matching ${idLabel.toLowerCase()} are updated, the rest are added.`}>
+      <Field label="CSV file" hint={`First row is the header. Rows with a matching ${idLabel} are updated, the rest are added. Fields the file has no column for keep their value. Up to 50,000 rows and 10 MB.`}>
         <FileInput accept=".csv,text/csv" onChange={pick} disabled={disabled || importing} aria-label="Choose a CSV file" />
       </Field>
 
@@ -179,12 +188,12 @@ export function CsvImport({ fields, idLabel = "External ID", idRequired = false,
               {checked.invalid.length ? (
                 <p className="text-xs text-text-secondary">Line {checked.invalid[0].line}: {checked.invalid[0].error}</p>
               ) : !hasId ? (
-                <p className="text-xs text-text-secondary">No {idLabel.toLowerCase()} column mapped — every row is added as new.</p>
+                <p className="text-xs text-text-secondary">No {idLabel} column chosen, so every row is added as new.</p>
               ) : null}
             </div>
             <Button onClick={run} disabled={disabled || importing || !checked.rows.length}>
               {importing ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              Import {formatNumber(checked.rows.length)} rows
+              {importing && progress ? `${formatNumber(progress.done)} of ${formatNumber(progress.total)}` : `Import ${formatNumber(checked.rows.length)} rows`}
             </Button>
           </div>
 
@@ -192,6 +201,7 @@ export function CsvImport({ fields, idLabel = "External ID", idRequired = false,
             <p className="text-sm text-text-secondary">
               Last import: {formatNumber(result.imported)} saved
               {result.failed ? `, ${formatNumber(result.failed)} failed` : ""}
+              {result.duplicates ? `, ${formatNumber(result.duplicates)} skipped because a later row has the same ${idLabel}` : ""}
               {result.unmatched ? `, ${formatNumber(result.unmatched)} without a matching contact` : ""}.
             </p>
           ) : null}

@@ -69,7 +69,8 @@ function Choices({ question, value, onChange, disabled }) {
   );
 }
 
-export function SurveyForm({ survey, preview = false, contactToken = "" }) {
+// `embedded` is the survey in an iframe: the page people were on is the one around it, which the embed script passes as ?page=.
+export function SurveyForm({ survey, preview = false, contactToken = "", embedded = false }) {
   const [answers, setAnswers] = useState({});
   const [errors, setErrors] = useState({});
   const [state, setState] = useState("idle");
@@ -94,7 +95,7 @@ export function SurveyForm({ survey, preview = false, contactToken = "" }) {
         body: JSON.stringify({
           answers,
           gc: contactToken || undefined,
-          _gc_url: window.location.href,
+          _gc_url: (embedded && (new URLSearchParams(window.location.search).get("page") || document.referrer)) || window.location.href,
           _gc_hp: event.currentTarget.elements.namedItem("_gc_hp")?.value || "",
         }),
       });
@@ -135,6 +136,17 @@ export function SurveyForm({ survey, preview = false, contactToken = "" }) {
             <Scale question={q} value={answers[q.id]} onChange={set(q.id)} disabled={submitting} />
           ) : q.type === "single" || q.type === "multiple" ? (
             <Choices question={q} value={answers[q.id]} onChange={set(q.id)} disabled={submitting} />
+          ) : q.type === "email" ? (
+            <Input
+              type="email"
+              autoComplete="email"
+              value={answers[q.id] || ""}
+              onChange={(e) => set(q.id)(e.target.value)}
+              disabled={submitting}
+              aria-label={q.label}
+              aria-invalid={errors[q.id] ? true : undefined}
+              placeholder="you@example.com"
+            />
           ) : q.long ? (
             <Textarea rows={4} value={answers[q.id] || ""} onChange={(e) => set(q.id)(e.target.value)} disabled={submitting} aria-label={q.label} />
           ) : (

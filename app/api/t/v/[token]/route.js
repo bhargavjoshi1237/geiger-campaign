@@ -1,13 +1,21 @@
 import { messageContext, webViewHtml } from "@/lib/campaigns/messages";
+import { loadEmailIdentity } from "@/lib/email/identity";
 import { verifyToken } from "@/lib/server/tokens";
-import { getWorkspaceSettings } from "@/lib/settings/server";
 import { adminClient } from "@/lib/supabase/admin";
 
 // "View in browser": re-renders the exact email one delivery received (same merge data and variant,
 // links still tracked, no open pixel). The signed token names the delivery; nothing else is exposed.
 export const runtime = "nodejs";
 
-const HTML_HEADERS = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" };
+// The email's HTML is written by people, so the page may show images and styles but never run code or act as the app.
+const HTML_HEADERS = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Cache-Control": "private, no-store",
+  "X-Robots-Tag": "noindex",
+  "X-Content-Type-Options": "nosniff",
+  "Content-Security-Policy":
+    "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline' https:; font-src https: data:; base-uri 'none'; form-action 'none'",
+};
 
 function unavailable(status = 404) {
   return new Response(
@@ -34,13 +42,13 @@ export async function GET(_request, { params }) {
       .eq("id", payload.d)
       .maybeSingle();
     if (!delivery?.campaign_id || delivery.channel !== "email") return unavailable();
-    const [{ data: campaign }, { data: contact }, settings] = await Promise.all([
+    const [{ data: campaign }, { data: contact }, identity] = await Promise.all([
       db.from("campaigns").select("*").eq("id", delivery.campaign_id).is("deleted_at", null).maybeSingle(),
       delivery.contact_id ? db.from("contacts").select("*").eq("id", delivery.contact_id).maybeSingle() : Promise.resolve({ data: null }),
-      getWorkspaceSettings(db, delivery.project_id),
+      loadEmailIdentity(db, delivery.project_id),
     ]);
     if (!campaign) return unavailable();
-    const html = webViewHtml(messageContext(campaign, settings), contact || { id: null }, { deliveryId: delivery.id, variantKey: delivery.variant });
+    const html = await webViewHtml(messageContext(campaign, identity, { db }), contact || { id: null }, { deliveryId: delivery.id, variantKey: delivery.variant });
     return new Response(html, { status: 200, headers: HTML_HEADERS });
   } catch (error) {
     console.error("[api.t.view]", error);

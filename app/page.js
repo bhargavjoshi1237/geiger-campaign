@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, Megaphone, BarChart3, Users, FileText, Calendar, DollarSign } from "lucide-react";
+import { ArrowRight, Megaphone, BarChart3, Users, FileText, Calendar, Inbox } from "lucide-react";
 import {
   Accordion,
   AccordionContent,
@@ -37,13 +37,13 @@ const features = [
   { title: "Audience Targeting", description: "Define and segment your audience for precise campaign delivery.", icon: Users },
   { title: "Content Library", description: "Organize creative assets and content templates in one place.", icon: FileText },
   { title: "Schedule & Publish", description: "Plan campaign timelines and automate publishing schedules.", icon: Calendar },
-  { title: "Budget Tracking", description: "Monitor spend, forecast costs, and stay within budget.", icon: DollarSign },
+  { title: "CRM and Inbox", description: "Follow deals and answer customer conversations next to the campaigns that started them.", icon: Inbox },
 ];
 
 const faqs = [
   { question: "What is Geiger Campaign?", answer: "Geiger Campaign is a workspace for planning, launching, and tracking marketing campaigns across your organization." },
-  { question: "Where is the workspace?", answer: "The full Campaign workspace lives at /home once you're signed in." },
-  { question: "Can I manage multiple campaigns at once?", answer: "Yes. The workspace is built to handle multiple campaigns with independent timelines, budgets, and audiences." },
+  { question: "Where is the workspace?", answer: "Sign in and open Campaign. It takes you to the project you used last, or helps you create your first one." },
+  { question: "Can I manage multiple campaigns at once?", answer: "Yes. The workspace is built to handle multiple campaigns with their own schedules, content and audiences." },
   { question: "Is it part of Geiger Studio?", answer: "Yes. Campaign is one product in the Geiger Studio suite, sharing authentication and profile management with other tools." },
 ];
 

@@ -38,24 +38,26 @@ import {
 import { createDeal, listDeals, softDeleteDeal, updateDeal } from "@/lib/supabase/deals";
 import { createPipeline, listPipelines, templateStages } from "@/lib/supabase/pipelines";
 import { listCompanies } from "@/lib/supabase/companies";
-import { listContacts } from "@/lib/supabase/contacts";
 import { listCampaigns } from "@/lib/supabase/campaigns";
 import { closeDeal } from "@/lib/crm/api";
 import { DEAL_STATUS_FILTER_OPTIONS, stageColor } from "@/lib/crm/constants";
 import { boardColumns, dealProbability, defaultPipeline, weightedValue } from "@/lib/crm/forecast";
-import { dayKey, formatDate, formatMoney, moneySummary, percent } from "@/lib/crm/format";
+import { percent } from "@/lib/crm/format";
+import { useCrmFormat } from "./use_crm_format";
 import {
   DeleteDialog,
   LostReasonDialog,
   OUTLINE_BTN,
   PRIMARY_BTN,
   PersonChip,
+  loadCrmContacts,
   personName,
   recordLabel,
   useCrmPeople,
   useRecordIndex,
 } from "./crm_shared";
 import { CreateDealDialog, DealEditor, DealStatusBadge } from "./deal_editor";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 
 const VIEW_OPTIONS = [
   { value: "board", label: "Board" },
@@ -65,6 +67,7 @@ const VIEW_OPTIONS = [
 const CLOSED_LIMIT = 12;
 
 function DealCard({ deal, pipeline, index, byId, me, canEdit, today, dragging, onDragStart, onDragEnd, onOpen, onMove, onSetStatus }) {
+  const { formatDate, formatMoney } = useCrmFormat();
   const company = deal.companyId ? recordLabel(index, "company", deal.companyId) : "";
   const contact = deal.contactId ? recordLabel(index, "contact", deal.contactId) : "";
   const overdue = deal.status === "open" && deal.expectedCloseDate && deal.expectedCloseDate < today;
@@ -173,6 +176,7 @@ function BoardColumn({ id, title, accent, meta, children, empty, canEdit, isOver
 }
 
 function DealBoard({ pipeline, deals, index, byId, me, canEdit, today, onOpen, onMove, onSetStatus }) {
+  const { moneySummary } = useCrmFormat();
   const [dragId, setDragId] = useState(null);
   const [overId, setOverId] = useState(null);
   const columns = useMemo(() => boardColumns(pipeline, deals), [pipeline, deals]);
@@ -231,10 +235,7 @@ function DealBoard({ pipeline, deals, index, byId, me, canEdit, today, onOpen, o
     );
   }
 
-  const closedLine = (list) => {
-    const sum = moneySummary(list, (d) => d.value);
-    return list.length ? sum.value : "Drop a deal here";
-  };
+  const closedLine = (list) => (list.length ? moneySummary(list, (d) => d.value).text : canEdit ? "Drop a deal here" : "None yet");
 
   return (
     <div className="-mx-1 flex gap-3 overflow-x-auto px-1 pb-3">
@@ -247,7 +248,7 @@ function DealBoard({ pipeline, deals, index, byId, me, canEdit, today, onOpen, o
             id={stage.id}
             title={stage.name}
             accent={stageColor(stage.color).border}
-            meta={{ count: items.length, line: `${total.value} · ${stage.probability}% · ${weighted.value} weighted` }}
+            meta={{ count: items.length, line: `${total.text} · ${stage.probability}% · ${weighted.text} weighted` }}
             empty={items.length ? null : canEdit ? "Drag deals here" : "No deals"}
             isOver={overId === stage.id}
             {...dnd}
@@ -299,7 +300,9 @@ export function DealsScreen() {
   const [contacts, setContacts] = useState([]);
   const [campaigns, setCampaigns] = useState([]);
   const [loadedFor, setLoadedFor] = useState(null);
-  const [today] = useState(() => dayKey(Date.now()));
+  const [now] = useState(() => Date.now());
+  const { countStat, dayKey, formatDate, formatMoney, moneySummary } = useCrmFormat();
+  const today = dayKey(now);
 
   const [view, setView] = useState("board");
   // null = the default pipeline; "all" only applies to the table view.
@@ -315,14 +318,15 @@ export function DealsScreen() {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([listDeals(projectId), listPipelines(projectId), listCompanies(projectId), listContacts(projectId), listCampaigns(projectId)]).then(
-      ([dealRows, pipelineRows, companyRows, contactRows, campaignRows]) => {
+    Promise.all([listDeals(projectId), listPipelines(projectId), listCompanies(projectId), listCampaigns(projectId)]).then(
+      async ([dealRows, pipelineRows, companyRows, campaignRows]) => {
+        const contactRows = await loadCrmContacts(projectId, (dealRows ?? []).map((d) => d.contactId));
         if (!alive) return;
         if (dealRows === null || pipelineRows === null) toast.error("Couldn't load deals.");
         setDeals(dealRows ?? []);
         setPipelines(pipelineRows ?? []);
         setCompanies(companyRows ?? []);
-        setContacts(contactRows ?? []);
+        setContacts(contactRows);
         setCampaigns(campaignRows ?? []);
         setLoadedFor(projectId);
       },
@@ -333,7 +337,7 @@ export function DealsScreen() {
   }, [projectId]);
 
   const loading = loadedFor !== projectId;
-  const index = useRecordIndex({ deals, companies, contacts });
+  const index = useRecordIndex({ projectId, deals, companies, contacts, setContacts });
   const pipelinesById = useMemo(() => new Map(pipelines.map((p) => [p.id, p])), [pipelines]);
   const fallbackPipeline = defaultPipeline(pipelines);
   const boardPipeline = pipelinesById.get(pipelineFilter) || fallbackPipeline;
@@ -375,12 +379,12 @@ export function DealsScreen() {
     const closingThisMonth = open.filter((d) => d.expectedCloseDate?.startsWith(month)).length;
     const winRate = percent(won.length, won.length + lost.length);
     return [
-      { label: "Open deals", value: open.length.toLocaleString("en-US"), footer: `${closingThisMonth} expected to close this month` },
+      { label: "Open deals", value: countStat(open.length), footer: `${closingThisMonth} expected to close this month` },
       { label: "Pipeline value", value: value.value, footer: value.footer || "Open deals at full value" },
       { label: "Weighted forecast", value: weighted.value, footer: weighted.footer || "Value × stage probability" },
       { label: "Win rate", value: winRate == null ? "—" : `${winRate}%`, footer: `${won.length} won · ${lost.length} lost` },
     ];
-  }, [scoped, pipelinesById, today]);
+  }, [scoped, pipelinesById, today, countStat, moneySummary]);
 
   const pager = usePagination(filtered, { resetKey: `${pipelineFilter}|${statusFilter}|${ownerFilter}|${search}|${view}` });
 
@@ -498,7 +502,10 @@ export function DealsScreen() {
   const handleDelete = async (deal) => {
     setDeleteTarget(null);
     setDeals((prev) => prev.filter((d) => d.id !== deal.id));
-    if (recordId === deal.id) closeRecord();
+    if (recordId === deal.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (!(await softDeleteDeal(deal.id))) {
       setDeals((prev) => [deal, ...prev]);
       toast.error("Couldn't delete the deal.");

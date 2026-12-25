@@ -24,10 +24,13 @@ import {
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { apiPost } from "@/lib/api/client";
+import { TRY_AGAIN } from "@/lib/creators/labels";
 import { getUser } from "@/lib/supabase/user";
 import {
   createOutreach,
@@ -227,7 +230,12 @@ function OutreachEditor({ record, projectId, creators, canManage, onBack, onSave
   const toggleCreator = (id) =>
     setDraft((d) => ({ ...d, creatorIds: d.creatorIds.includes(id) ? d.creatorIds.filter((x) => x !== id) : [...d.creatorIds, id] }));
 
-  const save = () => onSave(record.id, { ...draft, steps: draft.steps.map((s) => ({ ...s, delayDays: Number(s.delayDays) || 0 })) });
+  const save = async () => {
+    const saved = await onSave(record.id, { ...draft, steps: draft.steps.map((s) => ({ ...s, delayDays: Number(s.delayDays) || 0 })) });
+    if (saved) setDraft(toDraft(saved));
+    return saved;
+  };
+  const unsaved = useUnsavedChanges(canManage && dirty, { onSave: save });
 
   const changeRecipient = async (recipient, status, reason) => {
     setRecipients((prev) => prev.map((r) => (r.id === recipient.id ? { ...r, status } : r)));
@@ -239,11 +247,11 @@ function OutreachEditor({ record, projectId, creators, canManage, onBack, onSave
     }
     setRecipients((prev) => prev.map((r) => (r.id === recipient.id ? saved : r)));
     listOutreachLog(projectId, { outreachId: record.id }).then((l) => l && setLog(l));
-    toast.success(status === "replied" ? "Marked as replied — no more emails to this creator." : status === "stopped" ? "Stopped for this creator." : "Resumed for this creator.");
+    toast.success(status === "replied" ? "Marked as replied — no more emails to this creator." : status === "stopped" ? "Stopped for this creator." : record.status === "active" ? "Back in the sequence. The next email goes out within the hour." : "Back in the sequence. Press Resume to send.");
   };
 
   const start = async () => {
-    if (dirty) await save();
+    if (dirty && !(await save())) return;
     onStart(record);
   };
 
@@ -261,13 +269,14 @@ function OutreachEditor({ record, projectId, creators, canManage, onBack, onSave
     ) : (
       <Button disabled={!canManage || starting || !draft.creatorIds.length} onClick={start}>
         {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-        {record.status === "draft" ? "Start sequence" : record.status === "completed" ? "Enrol new creators" : "Resume"}
+        {record.status === "draft" ? "Start sequence" : record.status === "completed" && !recipients?.some((r) => r.status === "active") ? "Enrol new creators" : "Resume"}
       </Button>
     );
 
   return (
     <EditorShell
-      back={{ label: "Back", onClick: onBack }}
+      back={{ label: "Back", onClick: () => unsaved.guard(onBack) }}
+      after={unsaved.dialog}
       title={
         <InlineTitleInput
           value={draft.name}
@@ -427,6 +436,8 @@ function OutreachEditor({ record, projectId, creators, canManage, onBack, onSave
                               r.status === "active" && { label: "Mark as replied", icon: Reply, onSelect: () => changeRecipient(r, "replied", "manual") },
                               r.status === "active" && { label: "Stop for this creator", icon: Pause, onSelect: () => changeRecipient(r, "stopped", "manual") },
                               r.status === "stopped" && r.nextStep < record.steps.length && { label: "Resume", icon: Play, onSelect: () => changeRecipient(r, "active", null) },
+                              r.status === "failed" && r.nextStep < record.steps.length && { label: "Try again", icon: Play, onSelect: () => changeRecipient(r, "active", TRY_AGAIN) },
+                              r.status === "completed" && { label: "Mark as replied", icon: Reply, onSelect: () => changeRecipient(r, "replied", "manual") },
                             ]}
                           />
                         );
@@ -447,14 +458,11 @@ function OutreachEditor({ record, projectId, creators, canManage, onBack, onSave
             <div className="space-y-6">
               <SectionCard bare title="Sender details" description="Who the emails come from and where creators' replies land.">
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Sender name" htmlFor="os-from-name" hint="Defaults to your workspace sending name.">
-                    <Input id="os-from-name" value={draft.sender.fromName} onChange={(e) => set("sender")({ ...draft.sender, fromName: e.target.value })} disabled={!canManage} placeholder="e.g. Priya at Halcyon" />
+                  <Field label="Sender name" htmlFor="os-from-name" hint="Emails leave from a shared Geiger address with this name on them. Blank uses your workspace's sender name.">
+                    <Input id="os-from-name" value={draft.sender.fromName} onChange={(e) => set("sender")({ ...draft.sender, fromName: e.target.value })} disabled={!canManage} placeholder="Your name or brand" />
                   </Field>
-                  <Field label="Sender email" htmlFor="os-from-email" hint="Must be on a verified sending domain.">
-                    <Input id="os-from-email" type="email" value={draft.sender.fromEmail} onChange={(e) => set("sender")({ ...draft.sender, fromEmail: e.target.value })} disabled={!canManage} placeholder="partnerships@yourbrand.com" />
-                  </Field>
-                  <Field label="Reply-to" htmlFor="os-reply" className="sm:col-span-2" hint="Where creators' replies land. Route it into Inbox to detect replies automatically.">
-                    <Input id="os-reply" type="email" value={draft.sender.replyTo} onChange={(e) => set("sender")({ ...draft.sender, replyTo: e.target.value })} disabled={!canManage} placeholder="partnerships@yourbrand.com" />
+                  <Field label="Reply-to" htmlFor="os-reply" hint="Creators' replies go here. Blank uses your workspace's reply address.">
+                    <Input id="os-reply" type="email" value={draft.sender.replyTo} onChange={(e) => set("sender")({ ...draft.sender, replyTo: e.target.value, fromEmail: "" })} disabled={!canManage} placeholder={draft.sender.fromEmail || "partnerships@yourbrand.com"} />
                   </Field>
                 </div>
               </SectionCard>
@@ -462,7 +470,7 @@ function OutreachEditor({ record, projectId, creators, canManage, onBack, onSave
                 <SettingsList>
                   <SettingRow
                     title="Stop when a creator replies"
-                    description="Before every send, Geiger checks Inbox for a message from the creator's contact since the last email. You can also mark replies by hand."
+                    description="Works for replies that reach your Geiger Inbox from the creator's email address. If replies go to another mailbox, mark them by hand in Creators."
                     checked={draft.stopOnReply}
                     onCheckedChange={canManage ? set("stopOnReply") : undefined}
                   />
@@ -484,7 +492,7 @@ function OutreachEditor({ record, projectId, creators, canManage, onBack, onSave
                 columns={[
                   { key: "at", header: "When", className: "text-sm text-text-secondary whitespace-nowrap", render: (e) => formatDateTime(e.occurredAt) },
                   { key: "creator", header: "Creator", render: (e) => <CreatorCell creator={creatorById.get(e.creatorId)} /> },
-                  { key: "step", header: "Step", className: "tabular-nums text-sm", render: (e) => `Step ${e.stepIndex + 1}` },
+                  { key: "step", header: "Step", className: "tabular-nums text-sm", render: (e) => `Step ${Math.min(e.stepIndex + 1, Math.max(1, record.steps.length))}` },
                   {
                     key: "event",
                     header: "Event",
@@ -633,7 +641,10 @@ export function OutreachScreen() {
   const handleDelete = async (seq) => {
     setDeleteTarget(null);
     setSequences((prev) => prev.filter((s) => s.id !== seq.id));
-    if (seq.id === recordId) closeRecord();
+    if (seq.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteOutreach(seq.id);
     if (ok) toast.success(`Deleted "${seq.name}".`);
     else {

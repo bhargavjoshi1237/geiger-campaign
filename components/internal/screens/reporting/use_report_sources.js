@@ -6,15 +6,18 @@ import { listCampaigns } from "@/lib/supabase/campaigns";
 import { loadContacts, loadDeliveries, loadListsWithMembers, loadReportEvents, loadSegments } from "@/lib/supabase/report_sources";
 import { DEFAULT_CONVERSION_EVENTS } from "@/lib/reporting/attribution";
 import { loadSince } from "@/lib/reporting/ranges";
+import { useWorkspaceLocale } from "@/lib/settings/use_workspace_locale";
 
 const ALL = ["campaigns", "deliveries", "events", "contacts", "lists", "segments"];
 
 // Loads the rows a reporting screen aggregates for `range` (plus the previous period and `lookbackDays`).
 // `loading` is true until the current request lands; previous rows stay visible meanwhile.
-// `failed` is true when any requested source couldn't be read.
+// `failed` is true when any requested source couldn't be read. sources.general carries the workspace's time zone,
+// locale and currency, so everything computed from the sources follows them.
 export function useReportSources({ range = "30d", lookbackDays = 0, include = ALL, eventNames = DEFAULT_CONVERSION_EVENTS } = {}) {
   const { projectId } = useProject();
-  const [state, setState] = useState({ key: null, failed: false, truncated: false, sources: null, loadedAt: null });
+  const { timezone, locale, currency } = useWorkspaceLocale();
+  const [state, setState] = useState({ key: null, failed: false, truncated: false, rows: null, loadedAt: null });
   const [token, setToken] = useState(0);
   const since = useMemo(() => loadSince(range, { lookbackDays }), [range, lookbackDays]);
   const includeKey = include.join(",");
@@ -41,7 +44,7 @@ export function useReportSources({ range = "30d", lookbackDays = 0, include = AL
         failed: results.some((r) => r === null),
         truncated: Boolean(deliveries?.truncated || events?.truncated || contacts?.truncated || lists?.truncated),
         loadedAt: new Date(),
-        sources: {
+        rows: {
           campaigns: campaigns || [],
           deliveries: deliveries?.rows || [],
           events: events?.rows || [],
@@ -57,12 +60,13 @@ export function useReportSources({ range = "30d", lookbackDays = 0, include = AL
     };
   }, [projectId, since, includeKey, namesKey, requestKey]);
 
+  const sources = useMemo(() => (state.rows ? { ...state.rows, general: { timezone, locale, currency } } : null), [state.rows, timezone, locale, currency]);
   const reload = useCallback(() => setToken((t) => t + 1), []);
   return {
     loading: state.key !== requestKey,
     failed: state.failed,
     truncated: state.truncated,
-    sources: state.sources,
+    sources,
     loadedAt: state.loadedAt,
     reload,
     projectId,

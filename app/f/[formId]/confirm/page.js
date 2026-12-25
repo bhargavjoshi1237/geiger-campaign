@@ -25,7 +25,7 @@ export default async function ConfirmSubscriptionPage({ params, searchParams }) 
       </PublicMessage>
     );
   }
-  if (status === "invalid" || status === "error") {
+  if (status === "invalid") {
     return (
       <PublicMessage brand={brand} title="This link has expired">
         Confirmation links work for 7 days. Sign up again and we&apos;ll send you a fresh one.
@@ -51,6 +51,11 @@ export default async function ConfirmSubscriptionPage({ params, searchParams }) 
           <p className="text-sm leading-6 text-muted-foreground">
             One click and you&apos;re on the list{form?.name ? ` for “${form.name}”` : ""}.
           </p>
+          {status === "error" ? (
+            <p role="alert" className="text-sm leading-6 text-red-600 dark:text-red-400">
+              That didn&apos;t go through, so you&apos;re not on the list yet. Try again in a moment.
+            </p>
+          ) : null}
         </div>
         <input type="hidden" name="token" value={token} />
         <button type="submit" className={buttonVariants({ size: "lg" })}>

@@ -15,9 +15,13 @@ import {
 } from "@geiger/ui";
 import { PanelLeft } from "lucide-react";
 import { SidebarOption } from "../sidebar_option";
-import { projectNav, settingsNav } from "./sidebar_data";
+import { ProjectSwitcher } from "../../topbar/project_switcher";
+import { LaterGroup } from "./later_group";
 import { useRbac } from "@/context/rbac-context";
-import { permissionsForTab } from "@/lib/rbac";
+import { visibleLater, visibleNav } from "@/lib/workspace/nav";
+
+const LATER = "Later";
+const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
 
 function MobileSidebarHeader() {
   const { isMobile } = useSidebar();
@@ -28,11 +32,11 @@ function MobileSidebarHeader() {
 
   return (
     <SidebarHeader className="p-0 border-b border-sidebar-border">
-      <div className="flex items-center justify-between px-4 h-14">
-        <div className="flex items-center gap-2">
+      <div className="flex items-center justify-between gap-2 px-4 h-14">
+        <div className="flex min-w-0 items-center gap-2">
           <div className="w-8 h-8 rounded flex items-center justify-center shrink-0">
             <img
-              src="/logo1.svg"
+              src={`${BASE_PATH}/logo1.svg`}
               alt=""
               className="geiger-logo w-5 h-5"
               onError={(e) => {
@@ -46,6 +50,7 @@ function MobileSidebarHeader() {
             Campaign
           </span>
         </div>
+        <ProjectSwitcher />
       </div>
     </SidebarHeader>
   );
@@ -56,17 +61,18 @@ export function ProjectSidebar({ activeTab = "Overview", onTabChange = () => {} 
   const { can } = useRbac();
   const [expandedItems, setExpandedItems] = useState({});
 
-  // Only the sections (and settings sub-tabs) the signed-in user's role carries.
-  const [visibleNav, visibleSettings] = useMemo(() => {
-    const allowed = (item) => permissionsForTab(item.title).every((key) => can(key));
-    return [projectNav.filter(allowed), settingsNav.filter(allowed)];
-  }, [can]);
+  // Only the tabs the signed-in user's role may open.
+  const nav = useMemo(() => visibleNav(can), [can]);
+  const later = useMemo(() => visibleLater(can), [can]);
 
-  const toggleExpand = (title) => {
-    setExpandedItems((prev) => ({
-      ...prev,
-      [title]: !prev[title],
-    }));
+  // A section is open once the person opens it, or while it holds the current tab.
+  const holdsActive = (items) => Boolean(items?.some((s) => s.title === activeTab));
+  const isExpanded = (title, items) => expandedItems[title] ?? holdsActive(items);
+  const laterItems = later.flatMap((group) => group.items);
+
+  const toggleExpand = (title, items) => {
+    const next = !isExpanded(title, items);
+    setExpandedItems((prev) => ({ ...prev, [title]: next }));
   };
 
   return (
@@ -81,28 +87,19 @@ export function ProjectSidebar({ activeTab = "Overview", onTabChange = () => {} 
             <SidebarGroup>
               <SidebarGroupContent>
                 <SidebarMenu>
-                  {visibleNav.map((item) => (
+                  {nav.map((item) => (
                     <SidebarOption
                       key={item.title}
                       title={item.title}
                       icon={item.icon}
                       isActive={activeTab === item.title}
-                      subItems={item.hasSubmenu ? visibleSettings : item.subItems || null}
-                      isExpanded={
-                        expandedItems[item.title] !== undefined
-                          ? expandedItems[item.title]
-                          : !!(item.hasSubmenu
-                              ? visibleSettings
-                              : item.subItems
-                            )?.find((s) => s.title === activeTab)
-                      }
-                      onToggle={() => toggleExpand(item.title)}
+                      subItems={item.subItems || null}
+                      isExpanded={isExpanded(item.title, item.subItems)}
+                      onToggle={() => toggleExpand(item.title, item.subItems)}
                       activeSubTab={activeTab}
                       onClick={(tabTitle) => {
-                        if (tabTitle && typeof tabTitle === "string") {
+                        if (typeof tabTitle === "string") {
                           onTabChange(tabTitle);
-                        } else if (item.hasSubmenu || item.subItems) {
-                          toggleExpand(item.title);
                         } else {
                           setExpandedItems({});
                           onTabChange(item.title);
@@ -114,6 +111,22 @@ export function ProjectSidebar({ activeTab = "Overview", onTabChange = () => {} 
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
+
+            {later.length ? (
+              <SidebarGroup className="mt-2 border-t border-sidebar-border pt-3">
+                <SidebarGroupContent>
+                  <SidebarMenu>
+                    <LaterGroup
+                      groups={later}
+                      activeTab={activeTab}
+                      isExpanded={isExpanded(LATER, laterItems)}
+                      onToggle={() => toggleExpand(LATER, laterItems)}
+                      onSelect={onTabChange}
+                    />
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </SidebarGroup>
+            ) : null}
           </div>
         </div>
       </SidebarContent>
@@ -122,6 +135,7 @@ export function ProjectSidebar({ activeTab = "Overview", onTabChange = () => {} 
           type="button"
           variant="ghost"
           onClick={toggleSidebar}
+          aria-label="Toggle sidebar"
           className="flex items-center gap-3 p-2 w-full rounded-lg hover:bg-sidebar-accent transition-all text-sidebar-foreground hover:text-sidebar-accent-foreground group-data-[collapsible=icon]:justify-center"
         >
           <PanelLeft className="w-5 h-5 shrink-0" />

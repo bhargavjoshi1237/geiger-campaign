@@ -14,8 +14,8 @@ import {
 } from "@geiger/ui";
 import { apiPost } from "@/lib/api/client";
 import { insightPayload } from "@/lib/reporting/insights";
-import { formatPercent, formatPts } from "@/lib/reporting/format";
 import { ConfidenceBadge, OUTLINE_BUTTON } from "./report_ui";
+import { useReportFormat } from "./use_report_format";
 
 // "Why this campaign worked": the deterministic findings from lib/reporting/insights.js, plus an optional
 // AI narrative (POST /reporting/insights) that only rephrases those findings.
@@ -65,6 +65,7 @@ function FindingGroup({ label, findings }) {
 }
 
 export function InsightPanel({ analysis, campaign, options, focusId, onFocus, projectId, canUseAi }) {
+  const { percent, pts } = useReportFormat();
   const [narrative, setNarrative] = useState({ for: null, status: "idle", text: "", error: "", model: "" });
   const current = narrative.for === focusId ? narrative : { status: "idle" };
 
@@ -75,7 +76,7 @@ export function InsightPanel({ analysis, campaign, options, focusId, onFocus, pr
     else {
       const message =
         res.status === 503
-          ? "AI isn't configured for this workspace. An admin can set CAMPAIGN_LLM_BASE_URL, CAMPAIGN_LLM_API_KEY and CAMPAIGN_LLM_MODEL to enable explanations."
+          ? "AI features aren't switched on for this workspace yet."
           : res.status === 403
             ? "Your role can't use the AI assistant."
             : res.error;
@@ -119,11 +120,11 @@ export function InsightPanel({ analysis, campaign, options, focusId, onFocus, pr
           {analysis.headline.map((h) => (
             <div key={h.metric} className="px-5 py-4">
               <p className="text-[11px] font-medium uppercase tracking-wider text-text-secondary">{h.label}</p>
-              <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">{formatPercent(h.value)}</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">{percent(h.value)}</p>
               <p className="mt-1 text-xs tabular-nums text-text-secondary">
-                Baseline {formatPercent(h.baseline)} ·{" "}
+                Baseline {percent(h.baseline)} ·{" "}
                 <span className={cn(h.delta > 0 ? "text-emerald-600 dark:text-emerald-400" : h.delta < 0 ? "text-red-600 dark:text-red-400" : "")}>
-                  {formatPts(h.delta) || "—"}
+                  {pts(h.delta) || "—"}
                 </span>
               </p>
             </div>

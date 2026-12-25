@@ -9,6 +9,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import { apiGet } from "@/lib/api/client";
@@ -336,8 +337,9 @@ function WarmupEditor({ plan, label, projectId, canManage, onBack, onSave, onTog
       return;
     }
     setSaving(true);
-    await onSave(plan, { curve: curve.key, targetVolume: Number(draft.target), startDate: draft.startDate, schedule: preview });
+    const saved = await onSave(plan, { curve: curve.key, targetVolume: Number(draft.target), startDate: draft.startDate, schedule: preview });
     setSaving(false);
+    if (saved) setDraft(toDraft(saved));
   };
 
   const today = progress.today;
@@ -345,6 +347,7 @@ function WarmupEditor({ plan, label, projectId, canManage, onBack, onSave, onTog
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={<h1 className="font-mono text-2xl font-semibold tracking-tight text-foreground md:text-3xl">{label}</h1>}
       status={state}
@@ -398,7 +401,7 @@ function WarmupEditor({ plan, label, projectId, canManage, onBack, onSave, onTog
                 <SettingsList>
                   <SettingRow title="Today's cap" description="The most this plan allows today." control={<span className="text-sm font-semibold tabular-nums text-foreground">{today?.capToday != null ? number(today.capToday) : "No cap"}</span>} />
                   <SettingRow title="Sent today" description={plan.connectionId ? "Through this number, since midnight UTC." : "On this channel, since midnight UTC."} control={<span className="text-sm tabular-nums text-muted-foreground">{today ? number(today.sentToday) : "—"}</span>} />
-                  <SettingRow title="Remaining today" description="What campaigns and broadcasts can still send before they wait for tomorrow." control={<span className="text-sm tabular-nums text-muted-foreground">{today?.remaining != null ? number(today.remaining) : "—"}</span>} />
+                  <SettingRow title="Remaining today" description="What campaigns and automations can still send before they wait for tomorrow." control={<span className="text-sm tabular-nums text-muted-foreground">{today?.remaining != null ? number(today.remaining) : "—"}</span>} />
                 </SettingsList>
               </SectionCard>
               {plan.channel === "whatsapp" ? (
@@ -562,7 +565,10 @@ export function IpWarmupScreen() {
   const handleDelete = async (plan) => {
     setDeleteTarget(null);
     setPlans((rows) => rows.filter((r) => r.id !== plan.id));
-    if (plan.id === recordId) closeRecord();
+    if (plan.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteWarmupPlan(plan.id);
     if (!ok) {
       setPlans((rows) => [plan, ...rows]);
@@ -665,7 +671,7 @@ export function IpWarmupScreen() {
     <MainScreenWrapper>
       <ScreenHeader
         title="IP Warmup"
-        description="Ramp new IPs and messaging numbers with daily caps that every sender respects."
+        description="Daily limits that let a new number or channel grow slowly. Campaigns and automations stick to them."
         actions={
           <Button className={PRIMARY_BUTTON} disabled={!canManage} onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" /> Create plan

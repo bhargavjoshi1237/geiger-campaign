@@ -3,7 +3,6 @@
 import React, { useState } from "react";
 import { ArrowDown, ArrowUp, Copy, Plus, Trash2, X } from "lucide-react";
 import {
-  Badge,
   Button,
   DropdownMenu,
   DropdownMenuContent,
@@ -42,6 +41,7 @@ export function surveyIssues(questions = []) {
       issues.push(`Question ${i + 1} has duplicate options.`);
     }
   });
+  if (questions.filter((q) => q.type === "email").length > 1) issues.push("Ask for the email address only once.");
   return issues;
 }
 
@@ -73,12 +73,12 @@ function QuestionEditor({ question, onChange, disabled }) {
   const idp = `sb-${question.id}`;
   const choice = question.type === "single" || question.type === "multiple";
   return (
-    <div className="grid gap-4 border-t border-border px-4 py-4 sm:grid-cols-2">
-      <Field label="Question" htmlFor={`${idp}-label`} className="sm:col-span-2">
+    <div className="grid gap-4 border-t border-border px-4 py-4 @md:grid-cols-2">
+      <Field label="Question" htmlFor={`${idp}-label`} className="@md:col-span-2">
         <Textarea id={`${idp}-label`} rows={2} value={question.label} onChange={(e) => set("label")(e.target.value)} disabled={disabled} />
       </Field>
       {choice ? (
-        <Field label="Options" htmlFor={`${idp}-opt`} className="sm:col-span-2">
+        <Field label="Options" htmlFor={`${idp}-opt`} className="@md:col-span-2">
           <OptionsEditor options={question.options || []} onChange={set("options")} disabled={disabled} idp={`${idp}-opt`} />
         </Field>
       ) : null}
@@ -107,7 +107,10 @@ function QuestionEditor({ question, onChange, disabled }) {
           <Switch checked={Boolean(question.long)} onCheckedChange={set("long")} disabled={disabled} aria-label="Long answer" />
         </div>
       ) : null}
-      <div className={cn("flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-card px-3 py-2.5", question.type === "nps" && "sm:col-span-2")}>
+      {question.type === "email" ? (
+        <p className="text-sm text-text-secondary">If the address belongs to one of your contacts, the answers show up under their name. Nobody is added to your contacts or subscribed.</p>
+      ) : null}
+      <div className={cn("flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-card px-3 py-2.5", question.type === "nps" && "@md:col-span-2")}>
         <div>
           <p className="text-sm font-medium text-foreground">Required</p>
           <p className="text-xs text-text-secondary">Respondents can&apos;t submit without answering.</p>
@@ -152,20 +155,22 @@ export function SurveyQuestionBuilder({ questions, onChange, disabled = false })
         const open = openId === question.id;
         const name = question.label || `Question ${index + 1}`;
         return (
-          <div key={question.id} className={cn("rounded-xl border bg-surface-subtle", open ? "border-border-strong" : "border-border")}>
+          <div key={question.id} className={cn("@container rounded-xl border bg-surface-subtle", open ? "border-border-strong" : "border-border")}>
             <div className="flex items-center gap-3 px-4 py-3">
               <button
                 type="button"
                 onClick={() => setOpenId(open ? null : question.id)}
                 aria-expanded={open}
-                className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none"
+                className="flex min-w-0 flex-1 items-center gap-3 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <span className="w-5 shrink-0 text-right text-sm tabular-nums text-text-tertiary">{index + 1}</span>
-                <Badge variant="neutral" className="shrink-0">
-                  {QUESTION_LABEL[question.type] || question.type}
-                </Badge>
-                <span className="min-w-0 truncate text-sm font-medium text-foreground">{question.label || "Untitled question"}</span>
-                {question.required ? <span className="shrink-0 text-xs text-text-secondary">Required</span> : null}
+                <span className="w-4 shrink-0 text-right text-sm tabular-nums text-text-tertiary">{index + 1}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-foreground">{question.label || "Untitled question"}</span>
+                  <span className="block truncate text-xs text-text-secondary">
+                    {QUESTION_LABEL[question.type] || question.type}
+                    {question.required ? " · Required" : ""}
+                  </span>
+                </span>
               </button>
               {!disabled ? (
                 <div className="flex shrink-0 items-center gap-0.5">

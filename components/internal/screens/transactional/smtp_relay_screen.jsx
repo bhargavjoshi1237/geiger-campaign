@@ -59,7 +59,7 @@ export function SmtpRelayScreen() {
 
   return (
     <MainScreenWrapper>
-      <ScreenHeader title="SMTP Relay" description="What this deployment offers instead of SMTP, and how to switch an SMTP integration over." />
+      <ScreenHeader title="SMTP Relay" description="What to use instead of SMTP, and how to switch an SMTP integration over." />
 
       {loading ? (
         <SectionLoading label="Checking email delivery" />
@@ -67,7 +67,7 @@ export function SmtpRelayScreen() {
         <>
           <NotConnectedCard
             icon={Server}
-            title="No SMTP relay on this deployment"
+            title="No SMTP relay"
             description="Geiger Campaign doesn't run an SMTP server, so there are no hosts, ports or SMTP credentials to issue. Campaign, automation and transactional email all leave through Geiger Dash's HTTPS API — send from your apps with the Email API instead."
             action={
               <Button onClick={() => openRecordInTab(null, "Email API")}>
@@ -80,7 +80,7 @@ export function SmtpRelayScreen() {
             <SettingsList>
               <SettingRow
                 title="Geiger Dash email API"
-                description={configured ? `Pre-rendered messages are posted to ${status.email.apiHost}, which delivers them.` : "GEIGER_EMAIL_API_URL and GEIGER_EMAIL_API_KEY aren't set, so email can't be sent yet."}
+                description={configured ? `Pre-rendered messages are posted to ${status.email.apiHost}, which delivers them.` : "Email isn't switched on for this workspace yet, so nothing can be sent."}
                 control={<Badge variant={configured ? "success" : "warning"}>{configured ? "Configured" : "Not configured"}</Badge>}
               />
               <SettingRow title="SMTP" description="No listener runs in this stack; nothing accepts SMTP connections." control={<Badge variant="neutral">Not available</Badge>} />

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   ArrowRightLeft,
@@ -55,10 +55,12 @@ import {
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { listMembers } from "@/lib/supabase/rbac";
 import { getUser } from "@/lib/supabase/user";
+import { listContacts, listContactsByIds } from "@/lib/supabase/contacts";
 import { createTask, listTasks, softDeleteTask, updateTask } from "@/lib/supabase/crm_tasks";
 import { createActivity, listActivities, softDeleteActivity } from "@/lib/supabase/crm_activities";
 import { ACTIVITY_KINDS, LOGGABLE_KINDS, LOST_REASONS, RELATED_TYPES, stageColor } from "@/lib/crm/constants";
-import { dueState, formatDate, fromLocalInput, initials, relativeTime, toLocalInput } from "@/lib/crm/format";
+import { initials } from "@/lib/crm/format";
+import { useCrmFormat } from "./use_crm_format";
 
 // Building blocks shared by the CRM screens: people, record links and pickers, dialogs, and the
 // per-record tasks / activity panels that deals and companies embed.
@@ -141,10 +143,34 @@ export function PersonSelect({ value, onChange, people, me, placeholder = "Unass
 
 const RECORD_ICON = { deal: Handshake, company: Building2, contact: UserRound };
 
-// id -> { label, sub } lookups over the loaded deals / companies / contacts.
-export function useRecordIndex({ deals = [], companies = [], contacts = [] }) {
+// The contacts `ids` point at, however old; pickers reach every other one through index.findContacts.
+export async function loadCrmContacts(projectId, ids) {
+  const wanted = [...new Set(ids.filter(Boolean))];
+  const newest = wanted.length > 3000 ? ((await listContacts(projectId)) ?? []) : [];
+  const have = new Set(newest.map((c) => c.id));
+  const rest = await listContactsByIds(projectId, wanted.filter((id) => !have.has(id)));
+  return [...newest, ...(rest ?? [])];
+}
+
+// id -> { label, sub } lookups over the loaded deals / companies / contacts. With `setContacts`, contacts found
+// by searching the project join the loaded ones.
+export function useRecordIndex({ projectId, deals = [], companies = [], contacts = [], setContacts = null }) {
+  const findContacts = useCallback(
+    async (term) => {
+      // One word goes to the database, so "Ada Lovelace" is found by either name; the picker checks the rest.
+      const word = term.split(/\s+/).sort((a, b) => b.length - a.length)[0] || "";
+      const rows = await listContacts(projectId, { search: word, limit: word ? 100 : 20 });
+      setContacts?.((prev) => {
+        const have = new Set(prev.map((c) => c.id));
+        const found = (rows ?? []).filter((c) => !have.has(c.id));
+        return found.length ? [...prev, ...found] : prev;
+      });
+    },
+    [projectId, setContacts],
+  );
+
   return useMemo(() => {
-    const index = { deal: new Map(), company: new Map(), contact: new Map() };
+    const index = { deal: new Map(), company: new Map(), contact: new Map(), findContacts: setContacts ? findContacts : null };
     for (const d of deals) index.deal.set(d.id, { label: d.name, sub: "", record: d });
     for (const c of companies) index.company.set(c.id, { label: c.name, sub: c.domain, record: c });
     for (const c of contacts) index.contact.set(c.id, { label: c.name, sub: c.email || c.phone, record: c });
@@ -153,7 +179,7 @@ export function useRecordIndex({ deals = [], companies = [], contacts = [] }) {
       if (company) index.deal.get(d.id).sub = company.label;
     }
     return index;
-  }, [deals, companies, contacts]);
+  }, [deals, companies, contacts, setContacts, findContacts]);
 }
 
 export function recordLabel(index, type, id) {
@@ -199,7 +225,23 @@ export function RecordPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
   const q = query.trim().toLowerCase();
+  const findContacts = types.includes("contact") ? index.findContacts : null;
+
+  useEffect(() => {
+    if (!open || !findContacts) return undefined;
+    let alive = true;
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      await findContacts(q);
+      if (alive) setSearching(false);
+    }, q ? 250 : 0);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [open, q, findContacts]);
 
   // Only search while open; the closed trigger just needs the selected label.
   const groups = (open ? types : []).map((type) => {
@@ -232,7 +274,7 @@ export function RecordPicker({
         >
           <span className="flex min-w-0 items-center gap-2">
             {SelectedIcon ? <SelectedIcon className="h-4 w-4 shrink-0 text-text-tertiary" /> : null}
-            <span className={cn("truncate", !selected && "text-text-tertiary")}>{selected ? selected.label : placeholder}</span>
+            <span className={cn("truncate", !selected && "text-text-secondary")}>{selected ? selected.label : placeholder}</span>
           </span>
           <ChevronsUpDown className="h-4 w-4 shrink-0 text-text-tertiary" />
         </Button>
@@ -288,7 +330,7 @@ export function RecordPicker({
             ) : null,
           )}
           {groups.every((g) => !g.rows.length) ? (
-            <p className="px-2 py-6 text-center text-sm text-text-tertiary">{q ? "No matches." : "Nothing to link yet."}</p>
+            <p className="px-2 py-6 text-center text-sm text-text-tertiary">{searching ? "Searching…" : q ? "No matches." : "Nothing to link yet."}</p>
           ) : null}
         </div>
       </PopoverContent>
@@ -420,6 +462,7 @@ export function LogActivityDialog({ open, onOpenChange, onSubmit, index, default
 
 // Mounted per open, so the draft and its "when" default to now each time.
 function LogActivityForm({ onClose, onSubmit, index, defaultRecord, lockRecord, defaultKind }) {
+  const { fromLocalInput, toLocalInput } = useCrmFormat();
   const [draft, setDraft] = useState(() => ({
     kind: defaultKind,
     subject: "",
@@ -505,6 +548,7 @@ function feedTone(item) {
 
 // One timeline entry. `item` comes from lib/crm/timeline (or wraps one activity via activityItem()).
 export function FeedRow({ item, actor, context, now, onOpen, actions }) {
+  const { formatDateTime, relativeTime } = useCrmFormat();
   const Icon = item.source === "crm" && item.record?.toStatus === "won" ? Trophy : FEED_ICON[item.type] || CircleDot;
   const clickable = Boolean(onOpen);
   return (
@@ -539,7 +583,7 @@ export function FeedRow({ item, actor, context, now, onOpen, actions }) {
           {context ? <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">{context}</div> : null}
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <time dateTime={item.at} title={new Date(item.at).toLocaleString()} className="whitespace-nowrap text-xs tabular-nums text-text-secondary">
+          <time dateTime={item.at} title={formatDateTime(item.at)} className="whitespace-nowrap text-xs tabular-nums text-text-secondary">
             {relativeTime(item.at, now)}
           </time>
           {actions}
@@ -569,6 +613,7 @@ export function activityItem(a) {
 
 // Tasks for one deal / company / contact: list, complete, inline add.
 export function RelatedTasks({ projectId, relatedType, relatedId, people, byId, me, canEdit }) {
+  const { dueState, formatDate, fromLocalInput } = useCrmFormat();
   const [tasks, setTasks] = useState([]);
   const [loadedFor, setLoadedFor] = useState(null);
   const [now] = useState(() => Date.now());
@@ -683,7 +728,7 @@ export function RelatedTasks({ projectId, relatedType, relatedId, people, byId, 
       ) : (
         <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface-subtle">
           {sorted.map((t) => {
-            const due = t.status === "open" ? dueState(t.dueAt, new Date(now)) : "none";
+            const due = t.status === "open" ? dueState(t.dueAt, now) : "none";
             return (
               <li key={t.id} className="flex items-center gap-3 px-4 py-3">
                 <Checkbox

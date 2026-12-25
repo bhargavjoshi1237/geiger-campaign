@@ -29,6 +29,7 @@ import { listTrackedEvents } from "@/lib/supabase/tracked_events";
 import { updateGeneration } from "@/lib/supabase/ai_generations";
 import { getUser } from "@/lib/supabase/user";
 import { AiStatusNotice, HistoryCard, OUTLINE_BUTTON, formatWhen, useAiStatus, useGenerations } from "./ai_shared";
+import { shown as formats } from "@/lib/settings/current_locale";
 
 const DAY = 24 * 60 * 60 * 1000;
 const CONTACT_LIMIT = 5000;
@@ -99,8 +100,8 @@ function SuggestionCard({ suggestion, index, data, fields, canSave, saved, onSav
           <span className="text-sm tabular-nums text-foreground">
             {matching ? (
               <>
-                <span className="font-semibold">{matching.length.toLocaleString()}</span>
-                <span className="text-text-secondary"> of {data.contacts.length.toLocaleString()} contacts</span>
+                <span className="font-semibold">{formats().number(matching.length)}</span>
+                <span className="text-text-secondary"> of {formats().number(data.contacts.length)} contacts</span>
               </>
             ) : (
               <span className="text-text-tertiary">Counting…</span>
@@ -264,7 +265,7 @@ export function SegmentSuggestionsScreen() {
     } else {
       setUnsaved((u) => (u ? { ...u, savedSegments: nextSaved } : u));
     }
-    toast.success(`Segment “${created.name}” saved with ${values.contactCount.toLocaleString()} matching contacts.`, {
+    toast.success(`Segment “${created.name}” saved with ${formats().number(values.contactCount)} matching contacts.`, {
       action: { label: "Open", onClick: () => openRecordInTab(created.id, "Segments") },
     });
   };
@@ -307,7 +308,7 @@ export function SegmentSuggestionsScreen() {
                 <span className="text-xs text-text-tertiary">
                   {formatWhen(shown.createdAt)}
                   {status.sample ? " · sample output" : shown.model ? ` · ${shown.model}` : ""}
-                  {data?.capped ? ` · counts over the first ${CONTACT_LIMIT.toLocaleString()} contacts` : ""}
+                  {data?.capped ? ` · counts over the first ${formats().number(CONTACT_LIMIT)} contacts` : ""}
                 </span>
               </div>
               {(shown.output?.suggestions || []).map((s, i) => (

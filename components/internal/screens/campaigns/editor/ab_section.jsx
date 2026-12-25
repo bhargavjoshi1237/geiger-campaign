@@ -65,7 +65,7 @@ export function AbSection({ ab: abInput, setAb, draft, groups, readOnly, onEditV
       {ab.enabled ? (
         <>
           <SectionCard bare title="What to test" description="Pick what differs between the two versions, then set up variant B.">
-            <div className="grid gap-4">
+            <div className="grid grid-cols-1 gap-4">
               <SegmentedTabs tabs={AB_TEST_ON} value={ab.testOn} onChange={(v) => !readOnly && set({ testOn: v })} className="w-auto" />
               <div className="grid gap-4 lg:grid-cols-2">
                 <div className="rounded-lg border border-border bg-surface-card p-4">

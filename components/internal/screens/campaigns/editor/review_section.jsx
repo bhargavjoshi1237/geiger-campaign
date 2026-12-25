@@ -35,7 +35,7 @@ import {
 import { documentIsEmpty, hasUnsubscribeLink } from "@/lib/email/blocks";
 import { abProblems } from "./ab_section";
 import { EMAIL_PATTERN } from "./inbox_section";
-import { scheduleProblems, scheduleSummary } from "./schedule_section";
+import { resolveSchedule, scheduleProblems, scheduleSummary } from "./schedule_section";
 import { APPROVAL_STATE_LABEL, APPROVAL_STATUS_MAP, OUTLINE_BUTTON, formatDateTime, formatNumber } from "../constants";
 
 const plural = (n, one, many) => `${formatNumber(n)} ${n === 1 ? one : many}`;
@@ -49,19 +49,34 @@ export function reviewChecklist({ campaign, dirty, estimate }) {
   const a = campaign.audience || {};
   const content = campaign.content || {};
   const items = [];
-  const add = (key, label, ok, detail, { target = null, fix = null, level = "block" } = {}) =>
-    items.push({ key, label, ok, detail, target, fix, level: ok ? "ok" : level });
+  const add = (key, label, ok, detail, { target = null, tab = null, fix = null, level = "block" } = {}) =>
+    items.push({ key, label, ok, detail, target, tab, fix, level: ok ? "ok" : level });
 
   add("saved", dirty ? "Unsaved changes" : "All changes saved", !dirty, dirty ? "The send uses the saved version, so save first." : null, { fix: "Save changes" });
   if (isEmail) {
     add("subject", "Subject line", !!campaign.subject.trim(), campaign.subject.trim() ? campaign.subject : "Recipients see this first in their inbox.", { target: "inbox", fix: "Add a subject" });
-    const fromOk = !!campaign.fromName.trim() && EMAIL_PATTERN.test(campaign.fromEmail);
-    add("from", "Sender", fromOk, fromOk ? `${campaign.fromName} <${campaign.fromEmail}>` : "Add a from name and a valid from email.", { target: "inbox", fix: "Set the sender" });
+    const sender = estimate.data?.sender;
+    const name = campaign.fromName.trim() || sender?.name || "";
+    const replyTo = campaign.replyTo || sender?.replyTo || campaign.fromEmail || "";
+    const senderFix = { target: "inbox", fix: "Set the sender" };
+    if (replyTo && !EMAIL_PATTERN.test(replyTo)) add("from", "Sender", false, "The reply-to address isn't a valid email address.", senderFix);
+    else if (!name) add("from", "Sender", false, "Add a sender name so people know who it's from.", { ...senderFix, level: "warn" });
+    else if (!replyTo) add("from", "Sender", false, `From ${name}. Add a reply-to address, or answers won't reach you.`, { ...senderFix, level: "warn" });
+    else add("from", "Sender", true, `From ${name}, replies go to ${replyTo}`, senderFix);
     add("content", "Content", !documentIsEmpty(content), documentIsEmpty(content) ? "The email has no blocks yet." : plural(content.blocks.length, "block", "blocks"), { target: "content", fix: "Add content" });
     add("unsubscribe", "Unsubscribe link", hasUnsubscribeLink(content), hasUnsubscribeLink(content) ? "Included in the footer." : "Turn on the footer in the builder or add {{unsubscribe_url}}.", { target: "content", fix: "Add an unsubscribe link" });
+    if (estimate.data?.missingAddress != null) {
+      const missing = estimate.data.missingAddress;
+      add("address", "Postal address", !missing, missing ? "The law requires one in every marketing email. Add it in Settings → Branding." : "Shown in the footer.", { tab: "Branding", fix: "Add your address" });
+    }
+  } else if (campaign.channel === "whatsapp" && (content.template?.id || content.template?.name)) {
+    const problem = estimate.data?.templateProblem;
+    add("content", "Message", !problem, problem || `Template “${content.template.name}”`, { target: "content", fix: "Fix the message" });
   } else {
     const body = String(content.body || "").trim();
     add("content", "Message", !!body, body ? plural(body.length, "character", "characters") : "Write the message first.", { target: "content", fix: "Write the message" });
+    if (campaign.channel === "push") add("title", "Title", !!String(content.title || "").trim(), content.title || "A push message needs a title.", { target: "content", fix: "Add a title" });
+    if (campaign.channel === "whatsapp") add("template", "Template", false, "Without an approved template, WhatsApp only delivers to contacts who wrote to you in the last 24 hours.", { target: "content", fix: "Choose a template", level: "warn" });
   }
   const included = (a.listIds || []).length + (a.segmentIds || []).length;
   add("audience", "Audience", included > 0, included ? `${plural(included, "list or segment", "lists and segments")} included` : "Choose who receives it.", { target: "audience", fix: "Choose an audience" });
@@ -100,8 +115,8 @@ function whenLabel(strategy = {}, scheduledAt) {
   const mode = strategy.mode || "now";
   if (mode === "now") return { value: "Right away", hint: "As soon as you confirm" };
   if (mode === "scheduled") return { value: scheduledAt ? formatDateTime(scheduledAt) : "Not set", hint: "Scheduled send" };
-  if (mode === "timezone") return { value: strategy.date ? `${strategy.date}, ${strategy.localTime || "09:00"}` : "Not set", hint: "In each contact's time zone" };
-  return { value: strategy.windowStart ? formatDateTime(strategy.windowStart) : "Not set", hint: `Best time within ${strategy.windowHours || 24} hours` };
+  if (mode === "timezone") return { value: strategy.date ? `${strategy.date}, ${strategy.localTime || "09:00"}` : `Next ${strategy.localTime || "09:00"}`, hint: "In each contact's time zone" };
+  return { value: strategy.windowStart ? formatDateTime(strategy.windowStart) : "When you send it", hint: `Best time within ${strategy.windowHours || 24} hours` };
 }
 
 // Where the campaign stands on the way to launch: checks, then approval, then send.
@@ -158,7 +173,7 @@ function LaunchPanel({ phase, headline, subline, cells, action, secondary }) {
   );
 }
 
-function ChecklistCard({ items, saving, onSave, onNavigate }) {
+function ChecklistCard({ items, saving, onSave, onNavigate, onOpenTab }) {
   const passed = items.filter((i) => i.level === "ok").length;
   return (
     <SectionCard
@@ -175,7 +190,7 @@ function ChecklistCard({ items, saving, onSave, onNavigate }) {
       <ul className="divide-y divide-border">
         {items.map((i) => {
           const failing = i.level !== "ok";
-          const canFix = failing && (i.key === "saved" || i.target);
+          const canFix = failing && (i.key === "saved" || i.target || i.tab);
           return (
             <li key={i.key} className="group flex items-center gap-3 px-5 py-3">
               {ICON[i.level]}
@@ -189,7 +204,7 @@ function ChecklistCard({ items, saving, onSave, onNavigate }) {
                     {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />} Save
                   </Button>
                 ) : (
-                  <Button size="sm" variant="outline" className={OUTLINE_BUTTON} onClick={() => onNavigate(i.target)}>
+                  <Button size="sm" variant="outline" className={OUTLINE_BUTTON} onClick={() => (i.tab ? onOpenTab(i.tab) : onNavigate(i.target))}>
                     Fix <ArrowRight className="h-3.5 w-3.5" />
                   </Button>
                 )
@@ -242,13 +257,15 @@ function ApprovalHistory({ approval, nameOf }) {
   );
 }
 
-export function ReviewSection({ campaign, dirty, estimate, approval, nameOf, canSend, canEdit, saving, sending, submitting, onSave, onNavigate, onSend, onSubmitReview, onSendTest }) {
+export function ReviewSection({ campaign, dirty, estimate, approval, nameOf, canSend, canEdit, saving, sending, submitting, onSave, onNavigate, onOpenTab, onSend, onSubmitReview, onSendTest }) {
   const [confirm, setConfirm] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [note, setNote] = useState("");
 
   const isEmail = campaign.channel === "email";
-  const scheduled = (campaign.sendStrategy?.mode || "now") !== "now";
+  const scheduled = resolveSchedule(campaign.sendStrategy, campaign.scheduledAt).mode === "schedule";
+  // A send that was stopped or failed picks up where it left off.
+  const again = ["cancelled", "failed"].includes(campaign.status);
   const verb = scheduled ? "schedule" : "send";
   const recipients = estimate.data?.recipients;
   const items = reviewChecklist({ campaign, dirty, estimate });
@@ -270,14 +287,14 @@ export function ReviewSection({ campaign, dirty, estimate, approval, nameOf, can
     { icon: CalendarClock, label: "Delivery", value: when.value, hint: when.hint, onClick: () => onNavigate("schedule") },
     ...(isEmail
       ? [
-          { icon: AtSign, label: "From", value: campaign.fromName.trim() || "Not set", hint: campaign.fromEmail || null, onClick: () => onNavigate("inbox") },
+          { icon: AtSign, label: "From", value: campaign.fromName.trim() || estimate.data?.sender?.name || "Not set", hint: campaign.replyTo || estimate.data?.sender?.replyTo || campaign.fromEmail || null, onClick: () => onNavigate("inbox") },
           { icon: Mail, label: "Subject", value: campaign.subject.trim() || "Not set", hint: campaign.ab?.enabled ? "A/B test on" : campaign.preheader || null, onClick: () => onNavigate("inbox") },
         ]
       : [
           {
             icon: MessageSquareText,
             label: "Message",
-            value: String(campaign.content?.body || "").trim() || "Not written",
+            value: campaign.content?.template?.name || String(campaign.content?.body || "").trim() || "Not written",
             hint: null,
             onClick: () => onNavigate("content"),
           },
@@ -304,7 +321,7 @@ export function ReviewSection({ campaign, dirty, estimate, approval, nameOf, can
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Save changes
         </Button>
       ) : (
-        <Button onClick={() => onNavigate(first.target)}>
+        <Button onClick={() => (first.tab ? onOpenTab(first.tab) : onNavigate(first.target))}>
           {first.fix} <ArrowRight className="h-4 w-4" />
         </Button>
       );
@@ -346,7 +363,7 @@ export function ReviewSection({ campaign, dirty, estimate, approval, nameOf, can
     <div className="space-y-6">
       <LaunchPanel phase={phase} headline={headline} subline={subline} cells={cells} action={action} secondary={secondary} />
 
-      <ChecklistCard items={items} saving={saving} onSave={onSave} onNavigate={onNavigate} />
+      <ChecklistCard items={items} saving={saving} onSave={onSave} onNavigate={onNavigate} onOpenTab={onOpenTab} />
 
       {state.required || latest ? <ApprovalHistory approval={approval} nameOf={nameOf} /> : null}
 
@@ -373,6 +390,7 @@ export function ReviewSection({ campaign, dirty, estimate, approval, nameOf, can
             ) : null}
           </dl>
           {!scheduled ? <p className="text-xs text-text-secondary">Sending starts right away. You can pause it, but delivered messages can&apos;t be recalled.</p> : null}
+          {again ? <p className="text-xs text-text-secondary">Contacts who already got this campaign won&apos;t get it a second time.</p> : null}
           <DialogFooter>
             <Button variant="ghost" onClick={() => setConfirm(false)}>Cancel</Button>
             <Button

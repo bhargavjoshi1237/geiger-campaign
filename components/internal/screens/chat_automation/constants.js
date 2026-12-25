@@ -1,4 +1,5 @@
 import { Camera, MessageCircle, MessageSquare, Send, Video } from "lucide-react";
+import { shown } from "@/lib/settings/current_locale";
 
 // Lookups and formatters for the Chat Automation screens (config only — rows come from the data layer).
 
@@ -93,12 +94,12 @@ export function channelFilterOptions(channels) {
   return [{ value: "all", label: "All channels" }, ...channels.map((c) => ({ value: c, label: CHANNEL_META[c]?.label || c }))];
 }
 
-export const formatNumber = (n) => Number(n || 0).toLocaleString("en-US");
+export const formatNumber = (n) => shown().number(n);
 
 export function formatPercent(part, whole) {
   if (!whole) return "—";
   const pct = (Number(part || 0) / Number(whole)) * 100;
-  return `${pct >= 10 || pct === 0 ? Math.round(pct) : pct.toFixed(1)}%`;
+  return shown().percent(pct, pct >= 10 ? 0 : 1);
 }
 
 export function formatRelative(iso) {
@@ -112,14 +113,14 @@ export function formatRelative(iso) {
   else if (minutes < 60) text = `${minutes}m`;
   else if (minutes < 60 * 24) text = `${Math.round(minutes / 60)}h`;
   else if (minutes < 60 * 24 * 30) text = `${Math.round(minutes / 1440)}d`;
-  else return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  else return shown().date(iso);
   if (text === "just now") return text;
   return future ? `in ${text}` : `${text} ago`;
 }
 
 export function formatDateTime(iso) {
   if (!iso) return "—";
-  return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return shown().date(iso, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 export function formatDuration(minutes) {

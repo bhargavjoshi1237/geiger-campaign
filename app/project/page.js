@@ -1,31 +1,31 @@
 "use client";
 
 import React, { Suspense, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   ProjectProvider,
   useProject,
   pickDefaultProjectId,
 } from "@/context/project-context";
+import { NoProjects } from "@/components/internal/shared/no_projects";
+import { DEFAULT_TAB } from "@/lib/hooks/use-workspace-url";
+import { slugToTab, tabToSlug } from "@/lib/workspace/tabs";
 import { LoadingArea } from "@geiger/ui";
 
-// Entry resolver for the project-scoped workspace. Opens the last-used (or
-// first) project; with no reachable projects it returns to the landing page.
+// Entry resolver for the project-scoped workspace. Opens the last-used (or first) project, on ?tab= when given;
+// with no reachable projects it offers to create one.
 function ProjectResolver() {
   const router = useRouter();
+  const tab = slugToTab(useSearchParams().get("tab"));
   const { projects, loading } = useProject();
+  const id = loading ? null : pickDefaultProjectId(projects);
 
   useEffect(() => {
-    if (loading) return;
-    if (projects.length === 0) {
-      router.replace("/");
-      return;
-    }
-    const id = pickDefaultProjectId(projects);
-    if (id) router.replace(`/project/${id}`);
-  }, [loading, projects, router]);
+    if (!id) return;
+    router.replace(tab && tab !== DEFAULT_TAB ? `/project/${id}/${tabToSlug(tab)}` : `/project/${id}`);
+  }, [id, tab, router]);
 
-  return <LoadingArea />;
+  return loading || id ? <LoadingArea label="Loading projects" className="h-full" /> : <NoProjects />;
 }
 
 export default function ProjectIndexPage() {
@@ -36,7 +36,7 @@ export default function ProjectIndexPage() {
       }
     >
       <ProjectProvider>
-        <div className="h-[100dvh] w-full bg-background text-foreground">
+        <div className="h-[100dvh] w-full overflow-y-auto bg-background text-foreground">
           <ProjectResolver />
         </div>
       </ProjectProvider>

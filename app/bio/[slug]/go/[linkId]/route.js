@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 export async function GET(request, { params }) {
   const { slug, linkId } = await params;
   const db = adminClient();
-  if (!db) return new NextResponse("Link-in-bio pages aren't available on this deployment.", { status: 503 });
+  if (!db) return new NextResponse("Link-in-bio pages aren't available right now.", { status: 503 });
   try {
     const destination = await trackBioClick(db, { slug, linkId, request });
     if (!destination) return new NextResponse("This link doesn't exist or has been removed.", { status: 404 });

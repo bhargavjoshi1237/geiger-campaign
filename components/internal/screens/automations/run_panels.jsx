@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { FlaskConical, History, Loader2, LogOut, RefreshCw, Search, Users } from "lucide-react";
+import { FlaskConical, History, Loader2, LogOut, RefreshCw, Search, UserPlus, Users } from "lucide-react";
 import {
   ActionMenu,
   Badge,
@@ -33,6 +33,8 @@ import { listEnrollments, listStepLogs } from "@/lib/supabase/automations";
 import { exitEnrollment, testEnrollContact } from "@/lib/automations/client";
 import { getNode } from "@/lib/automations/graph";
 import { summarizeNode } from "@/lib/automations/steps";
+import { isPlaygroundActive } from "@/lib/playground/mode";
+import { AddContactsDialog } from "./add_contacts_dialog";
 import { nodeTitle } from "./canvas/automation_nodes";
 import {
   ENROLLMENT_FILTER_OPTIONS,
@@ -132,7 +134,9 @@ export function TestEnrollDialog({ open, onOpenChange, projectId, automation, gr
         <DialogHeader>
           <DialogTitle>Test with a contact</DialogTitle>
           <DialogDescription>
-            Runs the real steps for one contact — messages are sent, tags and lists change. Works on drafts too.
+            {isPlaygroundActive()
+              ? "Runs the steps for one contact. Tags and lists change, but no messages leave this demo. Works on drafts too."
+              : "Runs the real steps for one contact: messages are sent, tags and lists change. Works on drafts too."}
             {dirty ? " Unsaved changes aren't included; save first to test them." : ""}
           </DialogDescription>
         </DialogHeader>
@@ -234,6 +238,7 @@ export function TestEnrollDialog({ open, onOpenChange, projectId, automation, gr
 // ---------------------------------------------------------------- enrollments
 
 export function EnrollmentsPanel({ projectId, automation, graph, canEdit, onTest, refreshKey, onChanged }) {
+  const [addOpen, setAddOpen] = useState(false);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("all");
@@ -278,6 +283,7 @@ export function EnrollmentsPanel({ projectId, automation, graph, canEdit, onTest
     onChanged?.();
   };
 
+  const canAdd = canEdit && automation.status === "active";
   const filtersActive = query || filter !== "all";
 
   const columns = [
@@ -341,9 +347,16 @@ export function EnrollmentsPanel({ projectId, automation, graph, canEdit, onTest
         title="Enrolled contacts"
         description="Everyone who has entered this automation and the step they're on."
         action={
-          <Button variant="outline" className={OUTLINE_BUTTON} onClick={() => setReload((n) => n + 1)}>
-            <RefreshCw className="h-4 w-4" /> Refresh
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" className={OUTLINE_BUTTON} onClick={() => setReload((n) => n + 1)}>
+              <RefreshCw className="h-4 w-4" /> Refresh
+            </Button>
+            {canAdd ? (
+              <Button variant="outline" className={OUTLINE_BUTTON} onClick={() => setAddOpen(true)}>
+                <UserPlus className="h-4 w-4" /> Add contacts
+              </Button>
+            ) : null}
+          </div>
         }
       />
       <Toolbar>
@@ -390,6 +403,7 @@ export function EnrollmentsPanel({ projectId, automation, graph, canEdit, onTest
           <ListPagination {...pager} itemLabel="contacts" />
         </>
       )}
+      <AddContactsDialog open={addOpen} onOpenChange={setAddOpen} projectId={projectId} automation={automation} onDone={onChanged} />
     </div>
   );
 }

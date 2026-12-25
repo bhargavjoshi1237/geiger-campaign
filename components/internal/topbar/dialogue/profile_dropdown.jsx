@@ -215,9 +215,9 @@ export function ProfileDropdown({ children }) {
 
           <DropdownMenuGroup>
             <DropdownMenuItem asChild className={`${itemBaseStyle} ${itemHoverStyle}`}>
-              <a href="/docs">
+              <a href={parentHref("/help/campaign")}>
                 <BookMarked className="size-4 text-muted-foreground" />
-                <span>Documentation</span>
+                <span>Help Center</span>
                 <ExternalLink className="size-3 ml-auto text-text-secondary" />
               </a>
             </DropdownMenuItem>
@@ -245,15 +245,6 @@ export function ProfileDropdown({ children }) {
           </DropdownMenuGroup>
         </div>
 
-        <div className="px-4 py-2.5 border-t border-border">
-          <div className="flex items-center justify-between text-[11px] text-text-secondary">
-            <span>Campaign v1.0.0</span>
-            <span className="flex items-center gap-1">
-              <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-              Online
-            </span>
-          </div>
-        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   );

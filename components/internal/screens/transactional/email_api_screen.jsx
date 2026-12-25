@@ -45,11 +45,12 @@ import {
   DELIVERY_STATUS_MAP,
   OUTLINE_BUTTON,
   SectionLoading,
-  deliveryStats,
+  loadDeliveryCounts,
   formatRelative,
   useChannelStatus,
   useNow,
 } from "@/components/internal/screens/channels/channels_kit";
+import { useChannelFormat } from "@/components/internal/screens/channels/use_channel_format";
 
 // The developer path for transactional email: POST /api/v1/messages with a secret key holding the
 // messages:send scope. Examples point at this deployment's endpoint and the project's real active
@@ -172,6 +173,8 @@ export function EmailApiScreen() {
   const canIssue = useCan(INTEGRATION_MANAGE);
   const now = useNow();
   const [sends, setSends] = useState([]);
+  const { deliveryStats } = useChannelFormat();
+  const [counts, setCounts] = useState(null);
   const [keys, setKeys] = useState([]);
   const [templates, setTemplates] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -182,13 +185,16 @@ export function EmailApiScreen() {
   useEffect(() => {
     if (!projectId) return undefined;
     let alive = true;
+    const recent = { sourceType: "transactional", since: new Date(now - 30 * 86_400_000).toISOString() };
     Promise.all([
-      listDeliveries(projectId, { sourceType: "transactional", since: new Date(now - 30 * 86_400_000).toISOString(), limit: 5000 }),
+      listDeliveries(projectId, { ...recent, limit: 10 }),
       listApiKeys(projectId),
       listTransactionalTemplates(projectId),
-    ]).then(([deliveries, apiKeys, rows]) => {
+      loadDeliveryCounts(projectId, recent),
+    ]).then(([deliveries, apiKeys, rows, totals]) => {
       if (!alive) return;
       setSends(deliveries ?? []);
+      setCounts(totals);
       setKeys(apiKeys ?? []);
       setTemplates(rows ?? []);
       setLoading(false);
@@ -202,7 +208,7 @@ export function EmailApiScreen() {
   const keysPager = usePagination(sendKeys);
   const activeKeys = sendKeys.filter((k) => k.status === "active");
   const activeTemplates = useMemo(() => templates.filter((t) => t.status === "active"), [templates]);
-  const stats = useMemo(() => deliveryStats(sends, { label: "API sends" }), [sends]);
+  const stats = useMemo(() => deliveryStats(counts, { label: "API sends" }), [deliveryStats, counts]);
   const code = useMemo(() => examples(status?.urls?.messagesApi, activeTemplates[0]), [status, activeTemplates]);
   const templateKeyById = useMemo(() => new Map(templates.map((t) => [t.id, t.key])), [templates]);
 
@@ -272,16 +278,16 @@ export function EmailApiScreen() {
       ) : (
         <>
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[360px_1fr]">
-            <SectionCard title="Setup" description="Everything a send needs, checked on this deployment.">
+            <SectionCard title="Setup" description="Everything a send needs.">
               <SettingsList>
                 <SettingRow
                   title="Email delivery"
-                  description={status?.email?.configured ? `Leaves through Geiger Dash (${status.email.apiHost}).` : "Set GEIGER_EMAIL_API_URL and GEIGER_EMAIL_API_KEY; until then sends answer not_sent."}
+                  description={status?.email?.configured ? `Leaves through Geiger Dash (${status.email.apiHost}).` : "Email isn't switched on for this workspace yet, so sends answer not_sent."}
                   control={ready(status?.email?.configured, "Configured", "Not configured")}
                 />
                 <SettingRow
                   title="Server access"
-                  description={status?.server?.admin ? "The API can verify keys and log deliveries." : "SUPABASE_SERVICE_ROLE_KEY isn't set — the API answers 503."}
+                  description={status?.server?.admin ? "The API can verify keys and log deliveries." : "The API isn't switched on for this workspace yet, so it answers 503."}
                   control={ready(status?.server?.admin, "Ready", "Missing")}
                 />
                 <SettingRow
@@ -370,7 +376,7 @@ export function EmailApiScreen() {
           >
             <DataTable
               columns={sendColumns}
-              data={sends.slice(0, 10)}
+              data={sends}
               getRowKey={(d) => d.id}
               onRowClick={(d) => openRecordInTab(d.id, "Message Logs")}
               empty={

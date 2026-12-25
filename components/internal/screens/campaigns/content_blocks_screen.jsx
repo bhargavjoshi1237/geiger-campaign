@@ -55,6 +55,8 @@ import {
   Textarea,
   Toolbar,
 } from "@geiger/ui";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
+import { sameData } from "@/lib/workspace/same_data";
 
 const TYPE_FILTER_OPTIONS = [{ value: "all", label: "All types" }, ...BLOCK_TYPE_OPTIONS];
 const RULE_FILTER_OPTIONS = [
@@ -72,7 +74,6 @@ const BLOCK_NAV = [
 
 const EMPTY_FORM = { name: "", type: "heading", description: "" };
 const DAY = 24 * 3600e3;
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const insertedLabel = (n) => `${formatNumber(n)} ${n === 1 ? "time" : "times"}`;
 
 // The block alone in an email shell, without the footer, for previews.
@@ -199,8 +200,7 @@ function BlockEditor({ record, projectId, resources, canEdit, onBack, onSaved, o
   const baseline = useMemo(() => toDraft(record), [record]);
   const [draft, setDraft] = useState(baseline);
   const [saving, setSaving] = useState(false);
-  const [leaveOpen, setLeaveOpen] = useState(false);
-  const dirty = !same(draft, baseline);
+  const dirty = !sameData(draft, baseline);
   const readOnly = !canEdit;
   const { brand, groups } = resources;
 
@@ -227,6 +227,7 @@ function BlockEditor({ record, projectId, resources, canEdit, onBack, onSaved, o
       return null;
     }
     onSaved(updated);
+    setDraft(toDraft(updated));
     toast.success("Block saved.");
     return updated;
   };
@@ -234,7 +235,10 @@ function BlockEditor({ record, projectId, resources, canEdit, onBack, onSaved, o
   return (
     <>
       <EditorShell
-        back={{ label: "Back", onClick: () => (dirty ? setLeaveOpen(true) : onBack()) }}
+        back={{ label: "Back", onClick: onBack }}
+        dirty={dirty}
+        unsavedDescription="Your edits to this block haven't been saved."
+        onSave={save}
         title={
           <InlineTitleInput
             value={draft.name}
@@ -318,39 +322,6 @@ function BlockEditor({ record, projectId, resources, canEdit, onBack, onSaved, o
           </>
         )}
       </EditorShell>
-
-      <Dialog open={leaveOpen} onOpenChange={setLeaveOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Discard unsaved changes?</DialogTitle>
-            <DialogDescription>Your edits to this block haven&apos;t been saved.</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setLeaveOpen(false)}>Keep editing</Button>
-            <Button
-              variant="outline"
-              className={OUTLINE_BUTTON}
-              onClick={() => {
-                setLeaveOpen(false);
-                onBack();
-              }}
-            >
-              Discard
-            </Button>
-            <Button
-              disabled={saving}
-              onClick={async () => {
-                if (await save()) {
-                  setLeaveOpen(false);
-                  onBack();
-                }
-              }}
-            >
-              Save and leave
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </>
   );
 }
@@ -464,7 +435,10 @@ export function ContentBlocksScreen() {
       return;
     }
     setBlocks((p) => p.filter((x) => x.id !== b.id));
-    if (b.id === recordId) closeRecord();
+    if (b.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success(`Deleted “${b.name}”.`);
   };
 

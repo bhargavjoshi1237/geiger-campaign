@@ -138,7 +138,7 @@ function CheckTargetDialog({ open, onOpenChange, onCheck }) {
         <DialogHeader>
           <DialogTitle>Check a target</DialogTitle>
           <DialogDescription>
-            Look up an IP or domain on the major blocklists now. Sending domains and dedicated IPs are re-checked every day on their own.
+            Look up an IP or domain on the major blocklists now. Check it again here whenever you want a fresh answer.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
@@ -475,7 +475,7 @@ export function BlocklistMonitorScreen() {
     <MainScreenWrapper>
       <ScreenHeader
         title="Blocklist Monitor"
-        description="Daily DNS blocklist checks for your sending domains and dedicated IPs."
+        description="See whether a domain or IP address is on an email blocklist."
         actions={
           <Button className={PRIMARY_BUTTON} disabled={!canManage} onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" /> Check a target
@@ -510,7 +510,7 @@ export function BlocklistMonitorScreen() {
                   description={
                     filtersActive
                       ? "Try a different search or filter."
-                      : "Add a sending domain or dedicated IP and it's checked daily, or check any IP or domain now."
+                      : "Check your website's domain, or any other domain or IP address."
                   }
                   action={
                     filtersActive ? (

@@ -38,6 +38,7 @@ import { HASHTAG_LIMIT, HASHTAG_WINDOW_DAYS, hashtagBudget, queryHashtags } from
 import { networkLabel } from "@/lib/social/networks";
 import { ConnectAccountsNotice, LoadingPanel, NetworkIcon, useNow, useSocialAccounts } from "./social_kit";
 import { MENTION_SOURCE_LABELS, OUTLINE_BUTTON, SENTIMENT_FILTER_OPTIONS, SENTIMENT_MAP, excerpt, formatDateTime, formatNumber, formatPercent, formatRelative } from "./constants";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const VIEWS = [
   { value: "mentions", label: "Mentions" },
@@ -210,7 +211,7 @@ export function ListeningScreen() {
     const classified = week.filter((m) => m.sentiment);
     return [
       { label: "Mentions · 7 days", value: formatNumber(week.length) },
-      { label: "Negative share", value: classified.length ? formatPercent(classified.filter((m) => m.sentiment === "negative").length / classified.length) : "—" },
+      { label: "Negative share", value: classified.length ? statValue(formatPercent(classified.filter((m) => m.sentiment === "negative").length / classified.length)) : "—" },
       { label: "Hashtags this week", value: `${budget.used} / ${HASHTAG_LIMIT}` },
       { label: "Active queries", value: formatNumber(queries.filter((q) => q.active).length) },
     ];

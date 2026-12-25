@@ -1,275 +1,220 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ListChecks, Mail, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { Ban, Eye, ListChecks, RefreshCw, Trash2, Users } from "lucide-react";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
-import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { useProject } from "@/context/project-context";
+import { useRbac } from "@/context/rbac-context";
+import { apiPost } from "@/lib/api/client";
+import { REASON_LABELS, RESULT_LABELS } from "@/lib/deliverability/email_check";
+import { listEmailValidations, normalizeEmailValidation, softDeleteEmailValidation, VALIDATION_ROW_LIMIT } from "@/lib/supabase/email_validations";
+import { createSuppressions, listSuppressions, updateSuppression } from "@/lib/supabase/suppressions";
+import { DELIVERABILITY_MANAGE, DeleteDialog, OUTLINE_BUTTON, PRIMARY_BUTTON, formatDateTime, number, plural } from "./deliverability_kit";
+import { CheckAddressesDialog, CheckContactsDialog, SuppressDialog } from "./validation/check_dialogs";
 import {
+  ActionMenu,
+  Badge,
   Button,
+  DataTable,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  Input,
-  Textarea,
-  ScreenHeader,
-  StatsBar,
-  Toolbar,
-  SearchInput,
-  DataTable,
   EmptyState,
-  StatusPill,
-  ActionMenu,
-  Field,
-  SectionCard,
-  SettingsList,
+  LoadingArea,
+  ScreenHeader,
+  SearchInput,
   SettingRow,
+  SettingsList,
+  StatsBar,
+  StatusPill,
+  Toolbar,
 } from "@geiger/ui";
 
 const RESULT_MAP = {
-  Valid: { label: "Valid", variant: "success" },
-  Risky: { label: "Risky", variant: "warning" },
-  Invalid: { label: "Invalid", variant: "danger" },
-  Unknown: { label: "Unknown", variant: "neutral" },
+  valid: { label: RESULT_LABELS.valid, variant: "success" },
+  risky: { label: RESULT_LABELS.risky, variant: "warning" },
+  invalid: { label: RESULT_LABELS.invalid, variant: "danger" },
+  unknown: { label: RESULT_LABELS.unknown, variant: "neutral" },
 };
+const RESULT_MEANING = {
+  valid: "The domain accepts email. We can't see whether the mailbox itself exists.",
+  risky: "Email may arrive, but this kind of address bounces or complains more often.",
+  invalid: "Email to this address can't arrive.",
+  unknown: "The domain couldn't be looked up. Check it again later.",
+};
+const RESULT_FILTER_OPTIONS = [{ value: "all", label: "All results" }, ...Object.entries(RESULT_LABELS).map(([value, label]) => ({ value, label }))];
 
-const RESULT_FILTER_OPTIONS = [
-  { value: "all", label: "All results" },
-  ...Object.keys(RESULT_MAP).map((r) => ({ value: r, label: r })),
-];
+// Sends ignore a suppression once its end date has passed.
+const isActive = (s) => !s.expiresAt || Date.parse(s.expiresAt) > Date.now();
+const reasonText = (r) => r.problem || r.reasons.map((key) => REASON_LABELS[key] || key).join(", ") || "Domain accepts email";
 
-const QUEUED = { result: "Unknown", reason: "Queued for verification" };
-
-const INITIAL = [
-  { id: 1, email: "jordan.lee@acmestore.com", result: "Valid", reason: "Mailbox exists" },
-  { id: 2, email: "sales@brightlabs.io", result: "Risky", reason: "Catch-all domain" },
-  { id: 3, email: "noreply@northwind", result: "Invalid", reason: "No MX record" },
-  { id: 4, email: "a.patel@lumen.app", result: "Valid", reason: "Mailbox exists" },
-  { id: 5, email: "info@heritagebank.com", result: "Risky", reason: "Role-based address" },
-  { id: 6, email: "olduser@gmail.com", result: "Invalid", reason: "Mailbox full" },
-  { id: 7, email: "t.nguyen@vault.dev", result: "Valid", reason: "Mailbox exists" },
-  { id: 8, email: "support@", result: "Invalid", reason: "Malformed address" },
-];
-
-const RESULT_NAV = [
-  { key: "address", label: "Address", icon: Mail, desc: "The email address that was verified." },
-  { key: "result", label: "Result", icon: ListChecks, desc: "What verification found for this address." },
-];
-
-const OUTLINE_BUTTON =
-  "border-border bg-transparent text-muted-foreground hover:bg-surface-active hover:text-foreground";
-
-function ValidateDialog({ open, onOpenChange, onValidate }) {
-  const [text, setText] = useState("");
-
-  const submit = () => {
-    const emails = text
-      .split(/[\n,]/)
-      .map((e) => e.trim())
-      .filter(Boolean);
-    if (emails.length === 0) {
-      toast.error("Paste at least one address to validate.");
-      return;
-    }
-    onValidate(emails);
-    setText("");
-    onOpenChange(false);
-  };
-
+function ResultDialog({ record, suppressed, onClose, actions }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Validate list</DialogTitle>
-          <DialogDescription>Paste addresses, one per line. They are queued for verification.</DialogDescription>
+          <DialogTitle className="break-all pr-6">{record.email}</DialogTitle>
+          <DialogDescription>{RESULT_MEANING[record.result]}</DialogDescription>
         </DialogHeader>
-        <div className="grid gap-4">
-          <Field label="Addresses" htmlFor="ev-emails" hint="Separate addresses with new lines or commas.">
-            <Textarea
-              id="ev-emails"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              placeholder={"jordan@example.com\nsales@example.com"}
-              className="min-h-[160px] font-mono"
-              autoFocus
-            />
-          </Field>
-        </div>
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={submit} disabled={!text.trim()}>Validate</Button>
-        </DialogFooter>
+        <SettingsList>
+          <SettingRow title="Result" control={<StatusPill status={record.result} map={RESULT_MAP} />} />
+          <SettingRow title="Why" control={<span className="text-right text-sm text-muted-foreground">{reasonText(record)}</span>} />
+          {record.suggestion ? <SettingRow title="Did they mean" control={<span className="break-all text-right font-mono text-xs text-foreground">{record.suggestion}</span>} /> : null}
+          <SettingRow title="Mail server" control={<span className="break-all text-right font-mono text-xs text-muted-foreground">{record.mx[0]?.exchange || "None found"}</span>} />
+          <SettingRow title="One of your contacts" control={<span className="text-sm text-muted-foreground">{record.contactId ? "Yes" : "No"}</span>} />
+          <SettingRow title="Suppressed" control={<span className="text-sm text-muted-foreground">{suppressed ? "Yes, sends skip it" : "No"}</span>} />
+          <SettingRow title="Last checked" control={<span className="text-sm text-muted-foreground">{formatDateTime(record.checkedAt)}</span>} />
+        </SettingsList>
+        {actions ? <DialogFooter>{actions}</DialogFooter> : null}
       </DialogContent>
     </Dialog>
   );
 }
 
-// Editable slice of a result row; compared against the row to derive dirty state.
-const toDraft = (r) => ({ email: r.email });
-
-function ResultEditor({ record, onBack, onSave, onDelete }) {
-  const [draft, setDraft] = useState(() => toDraft(record));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record));
-
-  const save = () => {
-    const email = draft.email.trim();
-    if (!email) {
-      toast.error("Add an email address first.");
-      return;
-    }
-    // A changed address has to be verified again.
-    const patch = email === record.email ? { email } : { email, ...QUEUED };
-    onSave(record.id, patch);
-    setDraft(toDraft({ ...record, ...patch }));
-  };
-
-  return (
-    <EditorShell
-      back={{ label: "Back", onClick: onBack }}
-      title={draft.email || "Untitled address"}
-      status={record.result}
-      statusMap={RESULT_MAP}
-      badges={<span className="text-xs text-text-tertiary">{record.reason}</span>}
-      actions={
-        <>
-          <Button variant="ghost" size="icon" aria-label="Delete result" className="text-red-600 hover:bg-red-500/10 hover:text-red-600 dark:text-red-400 dark:hover:text-red-400" onClick={() => onDelete(record)}>
-            <Trash2 className="h-4 w-4" />
-          </Button>
-          <Button variant="outline" className={OUTLINE_BUTTON} disabled={!dirty} onClick={save}>
-            Save
-          </Button>
-        </>
-      }
-      nav={RESULT_NAV}
-      defaultSection="address"
-    >
-      {({ active }) => (
-        <>
-          {active === "address" ? (
-            <SectionCard bare title="Email to verify" description="Edit the address to queue it for a fresh check.">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Email address" htmlFor="eve-email" hint="Changing the address queues it for verification again.">
-                  <Input id="eve-email" type="email" value={draft.email} onChange={(e) => setDraft({ email: e.target.value })} placeholder="name@company.com" className="font-mono" />
-                </Field>
-              </div>
-            </SectionCard>
-          ) : null}
-
-          {active === "result" ? (
-            <SectionCard bare title="Verification outcome" description="Whether it's safe to send here, and why.">
-              <SettingsList>
-                <SettingRow
-                  title="Result"
-                  description="Whether it's safe to send to this address."
-                  control={<StatusPill status={record.result} map={RESULT_MAP} />}
-                />
-                <SettingRow
-                  title="Reason"
-                  description="The check that decided the result."
-                  control={<span className="text-sm text-muted-foreground">{record.reason}</span>}
-                />
-              </SettingsList>
-            </SectionCard>
-          ) : null}
-        </>
-      )}
-    </EditorShell>
-  );
-}
-
 export function EmailValidationScreen() {
-  const [results, setResults] = useState(INITIAL);
+  const { projectId } = useProject();
+  const { can, userId } = useRbac();
+  const { recordId, openRecord, closeRecord } = useWorkspaceUrl();
+  const [results, setResults] = useState([]);
+  const [suppressions, setSuppressions] = useState([]);
+  const [loadedFor, setLoadedFor] = useState(null);
+  const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState("");
   const [resultFilter, setResultFilter] = useState("all");
-  const [validateOpen, setValidateOpen] = useState(false);
+  // "addresses" | "contacts"
+  const [checking, setChecking] = useState(null);
+  const [suppressing, setSuppressing] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
-  const { recordId, openRecord, closeRecord } = useWorkspaceUrl();
+  const [busyId, setBusyId] = useState(null);
+  const canCheck = can(DELIVERABILITY_MANAGE);
+  const canSuppress = can("campaign.contact.edit");
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all([listEmailValidations(projectId), listSuppressions(projectId)]).then(([rows, blocked]) => {
+      if (!alive) return;
+      const ok = rows !== null && blocked !== null;
+      setFailed(!ok);
+      setResults(ok ? rows : []);
+      setSuppressions((blocked ?? []).filter(isActive));
+      setLoadedFor(projectId);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+
+  const suppressedSet = useMemo(() => new Set(suppressions.filter((s) => s.kind !== "phone").map((s) => s.value)), [suppressions]);
+  const isSuppressed = (r) => suppressedSet.has(r.email) || suppressedSet.has(r.domain);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return results.filter((r) => {
-      if (resultFilter !== "all" && r.result !== resultFilter) return false;
-      if (q && !`${r.email} ${r.reason}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
+    return results.filter((r) => (resultFilter === "all" || r.result === resultFilter) && (!q || `${r.email} ${reasonText(r)}`.toLowerCase().includes(q)));
   }, [results, query, resultFilter]);
 
   const stats = useMemo(() => {
-    const count = (result) => results.filter((r) => r.result === result).length.toLocaleString("en-US");
+    const count = (result) => number(results.filter((r) => r.result === result).length);
     return [
-      { label: "Total checked", value: results.length.toLocaleString("en-US") },
-      { label: "Valid", value: count("Valid") },
-      { label: "Risky", value: count("Risky") },
-      { label: "Invalid", value: count("Invalid") },
+      { label: "Checked", value: `${number(results.length)}${results.length >= VALIDATION_ROW_LIMIT ? "+" : ""}` },
+      { label: "Valid", value: count("valid") },
+      { label: "Risky", value: count("risky") },
+      { label: "Invalid", value: count("invalid") },
     ];
   }, [results]);
 
   const pager = usePagination(filtered, { resetKey: `${query}|${resultFilter}` });
 
-  const addEmails = (emails) => {
-    const added = emails.map((email) => ({ id: crypto.randomUUID(), email, ...QUEUED }));
-    setResults((p) => [...added, ...p]);
-    toast.success(`Queued ${emails.length} ${emails.length === 1 ? "address" : "addresses"} for verification.`);
+  // New results replace the earlier row for the same address.
+  const mergeRows = (rows) => {
+    const fresh = rows.map(normalizeEmailValidation);
+    const ids = new Set(fresh.map((r) => r.id));
+    setResults((p) => [...fresh, ...p.filter((r) => !ids.has(r.id))]);
   };
 
-  const handleSave = (id, patch) => {
-    setResults((p) => p.map((r) => (r.id === id ? { ...r, ...patch } : r)));
-    toast.success(patch.result ? "Address saved and queued for verification." : "Address saved.");
+  const checkAgain = async (r) => {
+    setBusyId(r.id);
+    const res = await apiPost(`/api/projects/${projectId}/deliverability/validations`, { emails: [r.email] });
+    setBusyId(null);
+    if (!res.ok) {
+      toast.error(res.error || "Couldn't check the address.");
+      return;
+    }
+    mergeRows(res.data.rows);
+    toast.success(`${r.email} is ${(RESULT_LABELS[res.data.rows[0]?.result] || "checked").toLowerCase()}.`);
   };
 
-  const revalidate = (r) => {
-    setResults((p) => p.map((x) => (x.id === r.id ? { ...x, ...QUEUED } : x)));
-    toast.success(`Queued ${r.email} for verification.`);
+  const suppress = async (rows) => {
+    // Read the list again first: one address that is already on it would make the whole insert fail.
+    const current = await listSuppressions(projectId);
+    const onList = new Map((current ?? []).filter((s) => s.kind === "email").map((s) => [s.value, s]));
+    const lapsed = rows.map((r) => onList.get(r.email)).filter((s) => s && !isActive(s));
+    const created =
+      current &&
+      (await createSuppressions(
+        projectId,
+        rows.filter((r) => !onList.has(r.email)).map((r) => ({ kind: "email", value: r.email, reason: "invalid", source: "email_validation", note: reasonText(r), createdBy: userId })),
+      ));
+    // An entry whose end date has passed is made permanent instead of added twice.
+    const renewed = created ? await Promise.all(lapsed.map((s) => updateSuppression(s.id, { expiresAt: null, reason: "invalid", source: "email_validation" }))) : [];
+    if (!created || renewed.includes(null)) {
+      toast.error("Couldn't add them to the suppression list.");
+      return;
+    }
+    setSuppressions([...created, ...renewed, ...current.filter(isActive)]);
+    setSuppressing(null);
+    toast.success(`${plural(rows.length, "address is", "addresses are")} on the suppression list.`);
   };
 
-  const handleDelete = (r) => {
+  const handleDelete = async (r) => {
     setDeleteTarget(null);
+    if (!(await softDeleteEmailValidation(r.id))) {
+      toast.error("Couldn't delete the result.");
+      return;
+    }
+    if (r.id === recordId) closeRecord();
     setResults((p) => p.filter((x) => x.id !== r.id));
-    if (String(r.id) === recordId) closeRecord();
     toast.success(`Deleted the result for ${r.email}.`);
   };
 
-  const deleteDialog = (
-    <Dialog open={!!deleteTarget} onOpenChange={(o) => !o && setDeleteTarget(null)}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Delete result</DialogTitle>
-          <DialogDescription>
-            Delete the result for <span className="font-medium text-foreground">{deleteTarget?.email}</span>? This can&apos;t be undone.
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => setDeleteTarget(null)}>Cancel</Button>
-          <Button className="bg-red-500/90 text-white hover:bg-red-500" onClick={() => handleDelete(deleteTarget)}>
-            <Trash2 className="h-4 w-4" /> Delete
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-
-  const open = results.find((r) => String(r.id) === recordId);
-  if (open) {
+  if (loadedFor !== projectId) {
     return (
-      <>
-        <ResultEditor key={open.id} record={open} onBack={closeRecord} onSave={handleSave} onDelete={setDeleteTarget} />
-        {deleteDialog}
-      </>
+      <MainScreenWrapper>
+        <LoadingArea size={88} label="Loading results" />
+      </MainScreenWrapper>
     );
   }
 
+  const open = results.find((r) => r.id === recordId);
+  const toSuppress = results.filter((r) => r.result === "invalid" && !isSuppressed(r));
   const filtersActive = query || resultFilter !== "all";
+  const checkButton = canCheck ? (
+    <Button className={PRIMARY_BUTTON} onClick={() => setChecking("addresses")}>
+      <ListChecks className="h-4 w-4" /> Check addresses
+    </Button>
+  ) : null;
 
   const columns = [
-    { key: "email", header: "Email", className: "font-mono text-xs text-foreground", render: (r) => r.email },
+    {
+      key: "email",
+      header: "Email",
+      render: (r) => (
+        <div className="flex min-w-0 flex-col">
+          <span className="max-w-[320px] truncate font-mono text-xs text-foreground">{r.email}</span>
+          {r.suggestion ? <span className="max-w-[320px] truncate text-xs text-text-secondary">Did they mean {r.suggestion}?</span> : null}
+        </div>
+      ),
+    },
     { key: "result", header: "Result", className: "whitespace-nowrap", render: (r) => <StatusPill status={r.result} map={RESULT_MAP} /> },
-    { key: "reason", header: "Reason", className: "text-muted-foreground", render: (r) => r.reason },
+    { key: "reason", header: "Why", className: "text-muted-foreground", render: (r) => <span className="line-clamp-2 max-w-[320px]">{reasonText(r)}</span> },
+    { key: "suppressed", header: "Sending", className: "whitespace-nowrap", render: (r) => (isSuppressed(r) ? <Badge variant="neutral">Suppressed</Badge> : <span className="text-text-secondary">Allowed</span>) },
+    { key: "checked", header: "Checked", className: "whitespace-nowrap text-muted-foreground", render: (r) => formatDateTime(r.checkedAt) },
     {
       key: "actions",
       header: "",
@@ -278,10 +223,11 @@ export function EmailValidationScreen() {
         <ActionMenu
           label={`Actions for ${r.email}`}
           items={[
-            { label: "Edit", icon: Pencil, onSelect: () => openRecord(String(r.id)) },
-            { label: "Validate again", icon: RefreshCw, onSelect: () => revalidate(r) },
-            { separator: true },
-            { label: "Delete", icon: Trash2, destructive: true, onSelect: () => setDeleteTarget(r) },
+            { label: "Details", icon: Eye, onSelect: () => openRecord(r.id) },
+            canCheck && { label: "Check again", icon: RefreshCw, disabled: busyId === r.id, onSelect: () => checkAgain(r) },
+            canSuppress && !isSuppressed(r) && { label: "Stop sending to it", icon: Ban, onSelect: () => setSuppressing([r]) },
+            canCheck && { separator: true },
+            canCheck && { label: "Delete result", icon: Trash2, destructive: true, onSelect: () => setDeleteTarget(r) },
           ]}
         />
       ),
@@ -292,15 +238,31 @@ export function EmailValidationScreen() {
     <MainScreenWrapper>
       <ScreenHeader
         title="Email Validation"
-        description="Verify addresses before you send to protect your sender reputation."
+        description="Find addresses that can't receive email before you send to them."
         actions={
-          <Button onClick={() => setValidateOpen(true)}>
-            <ListChecks className="h-4 w-4" /> Validate list
-          </Button>
+          canCheck ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" className={OUTLINE_BUTTON} onClick={() => setChecking("contacts")}>
+                <Users className="h-4 w-4" /> Check contacts
+              </Button>
+              {checkButton}
+            </div>
+          ) : null
         }
       />
 
       <StatsBar stats={stats} />
+
+      {canSuppress && toSuppress.length ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-subtle px-5 py-3">
+          <p className="text-sm text-foreground">
+            {plural(toSuppress.length, "invalid address is", "invalid addresses are")} still allowed in sends.
+          </p>
+          <Button variant="outline" size="sm" className={OUTLINE_BUTTON} onClick={() => setSuppressing(toSuppress)}>
+            <Ban className="h-3.5 w-3.5" /> Suppress {toSuppress.length === 1 ? "it" : "them"}
+          </Button>
+        </div>
+      ) : null}
 
       <Toolbar>
         <div className="flex items-center gap-2">
@@ -314,15 +276,15 @@ export function EmailValidationScreen() {
           columns={columns}
           data={pager.pageItems}
           getRowKey={(r) => r.id}
-          onRowClick={(r) => openRecord(String(r.id))}
+          onRowClick={(r) => openRecord(r.id)}
           empty={
             <div className="rounded-xl border border-border bg-surface-subtle">
               <EmptyState
                 icon={ListChecks}
-                title={filtersActive ? "No matches" : "No results yet"}
-                description={filtersActive ? "Try a different search or filter." : "Paste a list of addresses to verify them before you send."}
+                title={failed ? "Couldn't load results" : filtersActive ? "No matches" : "Nothing checked yet"}
+                description={failed ? "Refresh the page to try again." : filtersActive ? "Try a different search or filter." : "Paste some addresses, or check the contacts you already have."}
                 action={
-                  filtersActive ? (
+                  failed ? null : filtersActive ? (
                     <Button
                       variant="outline"
                       className={OUTLINE_BUTTON}
@@ -334,9 +296,7 @@ export function EmailValidationScreen() {
                       Clear filters
                     </Button>
                   ) : (
-                    <Button onClick={() => setValidateOpen(true)}>
-                      <ListChecks className="h-4 w-4" /> Validate list
-                    </Button>
+                    checkButton
                   )
                 }
               />
@@ -344,10 +304,43 @@ export function EmailValidationScreen() {
           }
         />
         <ListPagination {...pager} itemLabel="results" />
+        <p className="text-xs text-text-tertiary">
+          {results.length >= VALIDATION_ROW_LIMIT ? `Showing the latest ${number(VALIDATION_ROW_LIMIT)} results. ` : ""}Valid means the domain accepts email. Whether the mailbox itself exists only shows when you send.
+        </p>
       </div>
 
-      <ValidateDialog open={validateOpen} onOpenChange={setValidateOpen} onValidate={addEmails} />
-      {deleteDialog}
+      {checking === "addresses" ? <CheckAddressesDialog projectId={projectId} onClose={() => setChecking(null)} onRows={mergeRows} /> : null}
+      {checking === "contacts" ? <CheckContactsDialog projectId={projectId} onClose={() => setChecking(null)} onRows={mergeRows} /> : null}
+      {suppressing ? <SuppressDialog rows={suppressing} onClose={() => setSuppressing(null)} onConfirm={suppress} /> : null}
+      {open && !suppressing && !deleteTarget ? (
+        <ResultDialog
+          record={open}
+          suppressed={isSuppressed(open)}
+          onClose={closeRecord}
+          actions={
+            <>
+              {canSuppress && !isSuppressed(open) ? (
+                <Button variant="outline" className={OUTLINE_BUTTON} onClick={() => setSuppressing([open])}>
+                  <Ban className="h-4 w-4" /> Stop sending to it
+                </Button>
+              ) : null}
+              {canCheck ? (
+                <Button variant="outline" className={OUTLINE_BUTTON} disabled={busyId === open.id} onClick={() => checkAgain(open)}>
+                  <RefreshCw className={busyId === open.id ? "h-4 w-4 animate-spin" : "h-4 w-4"} /> Check again
+                </Button>
+              ) : null}
+            </>
+          }
+        />
+      ) : null}
+      <DeleteDialog
+        target={deleteTarget}
+        label={deleteTarget?.email}
+        noun="result"
+        description="Only the saved result goes. The contact and the suppression list stay as they are."
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleDelete}
+      />
     </MainScreenWrapper>
   );
 }

@@ -10,7 +10,7 @@ import FilterDropdown from "@/components/internal/screens/overview/filter_dropdo
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
-import { listOrders, softDeleteOrder, updateOrder } from "@/lib/supabase/orders";
+import { listOrders, setOrderStatus, softDeleteOrder } from "@/lib/supabase/orders";
 import { listStores } from "@/lib/supabase/stores";
 import { listCampaigns } from "@/lib/supabase/campaigns";
 import { netRevenue, totalInPrimaryCurrency } from "@/lib/commerce/metrics";
@@ -38,17 +38,14 @@ import {
 } from "@geiger/ui";
 import {
   DANGER_ICON_BUTTON,
+  LIST_LIMIT,
   ORDER_STATUS_MAP,
   OUTLINE_BUTTON,
-  count,
   daysAgoIso,
-  formatDate,
-  formatDateTime,
-  money,
-  moneyShort,
   toFilterOptions,
 } from "./constants";
-import { ConfirmDialog, ListEmpty, ProductThumb, ReadOnly } from "./commerce_ui";
+import { CapNote, ConfirmDialog, ListEmpty, ProductThumb, ReadOnly } from "./commerce_ui";
+import { useCommerceFormat } from "./use_commerce_format";
 
 const STATUS_FILTER_OPTIONS = toFilterOptions(ORDER_STATUS_MAP, "All statuses");
 const ATTRIBUTION_FILTER_OPTIONS = [
@@ -66,6 +63,7 @@ const ORDER_NAV = [
 const SOURCE_LABELS = { campaign: "Campaign", automation: "Automation", broadcast: "Broadcast", transactional: "Transactional", commerce: "Cart reminder" };
 
 function OrderEditor({ record, store, campaign, canEdit, onBack, onStatus, onDelete, onOpenCampaign, onOpenContact }) {
+  const { count, formatDateTime, money } = useCommerceFormat();
   const [status, setStatus] = useState(record.status);
   const [saving, setSaving] = useState(false);
   const a = record.attribution;
@@ -226,6 +224,7 @@ function OrderEditor({ record, store, campaign, canEdit, onBack, onStatus, onDel
 export function OrdersScreen() {
   const { projectId } = useProject();
   const canEdit = useCan("campaign.commerce.edit");
+  const { count, countStat, currency, formatDate, money, moneyStat, otherTotals } = useCommerceFormat();
   const [orders, setOrders] = useState([]);
   const [stores, setStores] = useState([]);
   const [campaigns, setCampaigns] = useState([]);
@@ -241,7 +240,7 @@ export function OrdersScreen() {
   useEffect(() => {
     if (!projectId) return;
     let alive = true;
-    Promise.all([listOrders(projectId, { limit: 5000 }), listStores(projectId), listCampaigns(projectId)]).then(([rows, storeRows, campaignRows]) => {
+    Promise.all([listOrders(projectId, { limit: LIST_LIMIT }), listStores(projectId), listCampaigns(projectId)]).then(([rows, storeRows, campaignRows]) => {
       if (!alive) return;
       setOrders(rows ?? []);
       setStores(storeRows ?? []);
@@ -271,28 +270,27 @@ export function OrdersScreen() {
   }, [orders, query, statusFilter, storeFilter, attributionFilter]);
 
   const stats = useMemo(() => {
-    const revenue = totalInPrimaryCurrency(orders, netRevenue);
-    const counted = orders.filter((o) => netRevenue(o) > 0 && o.currency === revenue.currency);
-    const attributed = totalInPrimaryCurrency(
-      orders.filter((o) => o.attributedCampaignId && o.currency === revenue.currency),
-      netRevenue,
-    );
+    const revenue = totalInPrimaryCurrency(orders, netRevenue, { currency });
+    // The average and the attributed share are worked out within the headline currency.
+    const same = orders.filter((o) => o.currency.toUpperCase() === revenue.currency);
+    const counted = same.filter((o) => netRevenue(o) > 0);
+    const attributed = totalInPrimaryCurrency(same.filter((o) => o.attributedCampaignId), netRevenue, { currency: revenue.currency });
     const share = revenue.total ? Math.round((attributed.total / revenue.total) * 100) : 0;
     const recent = recentSince ? orders.filter((o) => o.placedAt >= recentSince).length : 0;
     return [
-      { label: "Orders", value: count(orders.length), footer: `${count(recent)} in the last 30 days` },
-      { label: "Revenue", value: moneyShort(revenue.total, revenue.currency), footer: revenue.excluded ? `Net of refunds · ${count(revenue.excluded)} in other currencies` : "Net of refunds" },
-      { label: "Avg. order value", value: money(counted.length ? revenue.total / counted.length : 0, revenue.currency) },
-      { label: "Attributed revenue", value: moneyShort(attributed.total, revenue.currency), footer: `${share}% of revenue · last click, ${ATTRIBUTION_WINDOW_DAYS} days` },
+      { label: "Orders", value: countStat(orders.length), footer: `${count(recent)} in the last 30 days` },
+      { label: "Revenue", value: moneyStat(revenue.total, revenue.currency), footer: otherTotals(revenue) || "Net of refunds" },
+      { label: "Avg. order value", value: moneyStat(counted.length ? revenue.total / counted.length : 0, revenue.currency), footer: revenue.others.length ? `Orders in ${revenue.currency}` : undefined },
+      { label: "Attributed revenue", value: moneyStat(attributed.total, revenue.currency), footer: `${share}% of revenue · last click, ${ATTRIBUTION_WINDOW_DAYS} days` },
     ];
-  }, [orders, recentSince]);
+  }, [orders, recentSince, currency, count, countStat, moneyStat, otherTotals]);
 
   const pager = usePagination(filtered, { resetKey: `${query}|${statusFilter}|${storeFilter}|${attributionFilter}` });
 
-  const setOrderStatus = async (o, status) => {
+  const changeStatus = async (o, status) => {
     const patch = { status, ...(status === "refunded" ? { refundedAmount: o.total } : {}) };
     setOrders((p) => p.map((x) => (x.id === o.id ? { ...x, ...patch } : x)));
-    const saved = await updateOrder(o.id, patch);
+    const saved = await setOrderStatus(projectId, o.id, status);
     if (!saved) {
       setOrders((p) => p.map((x) => (x.id === o.id ? o : x)));
       toast.error(`Couldn't update order ${o.number}.`);
@@ -342,7 +340,7 @@ export function OrdersScreen() {
           campaign={campaignById.get(open.attributedCampaignId)}
           canEdit={canEdit}
           onBack={closeRecord}
-          onStatus={setOrderStatus}
+          onStatus={changeStatus}
           onDelete={setDeleteTarget}
           onOpenCampaign={(id) => openRecordInTab(id, "All Campaigns")}
           onOpenContact={(id) => openRecordInTab(id, "Contacts")}
@@ -420,9 +418,9 @@ export function OrdersScreen() {
             label={`Actions for order ${o.number}`}
             items={[
               { label: "View order", icon: Eye, onSelect: () => openRecord(String(o.id)) },
-              canEdit && o.status === "paid" && { label: "Mark fulfilled", icon: Truck, onSelect: () => setOrderStatus(o, "fulfilled") },
-              canEdit && ["paid", "fulfilled", "partially_refunded"].includes(o.status) && { label: "Mark refunded", icon: Undo2, onSelect: () => setOrderStatus(o, "refunded") },
-              canEdit && ["pending", "paid"].includes(o.status) && { label: "Mark cancelled", icon: CircleX, onSelect: () => setOrderStatus(o, "cancelled") },
+              canEdit && o.status === "paid" && { label: "Mark fulfilled", icon: Truck, onSelect: () => changeStatus(o, "fulfilled") },
+              canEdit && ["paid", "fulfilled", "partially_refunded"].includes(o.status) && { label: "Mark refunded", icon: Undo2, onSelect: () => changeStatus(o, "refunded") },
+              canEdit && ["pending", "paid"].includes(o.status) && { label: "Mark cancelled", icon: CircleX, onSelect: () => changeStatus(o, "cancelled") },
               canEdit && { separator: true },
               canEdit && { label: "Remove from Geiger", icon: Trash2, destructive: true, onSelect: () => setDeleteTarget(o) },
             ]}
@@ -466,6 +464,7 @@ export function OrdersScreen() {
             }
           />
           <ListPagination {...pager} itemLabel="orders" />
+          <CapNote shown={orders.length} itemLabel="orders" />
         </div>
       )}
 

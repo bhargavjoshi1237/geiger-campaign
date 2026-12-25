@@ -40,6 +40,9 @@ import { nodeTitle } from "./canvas/automation_nodes";
 import { ActivityPanel, EnrollmentsPanel, TestEnrollDialog } from "./run_panels";
 import { useAutomationRefs } from "./use_automation_refs";
 import { AUTOMATION_STATUS_MAP, CHANNEL_META, DESTRUCTIVE_ICON_BUTTON, KIND_COPY, OUTLINE_BUTTON, formatDate, formatNumber, formatPercent } from "./constants";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
+import { stableJson } from "@/lib/workspace/same_data";
 
 const TABS = ["builder", "enrollments", "activity", "settings"];
 
@@ -57,7 +60,7 @@ const SETTINGS_NAV = [
 
 const toDraft = (a) => ({ name: a.name, description: a.description, kind: a.kind, graph: a.graph, settings: normalizeSettings(a.settings) });
 
-const comparable = (d) => JSON.stringify({ name: d.name.trim(), description: d.description, kind: d.kind, graph: sanitizeGraph(d.graph), settings: normalizeSettings(d.settings) });
+const comparable = (d) => stableJson({ name: d.name.trim(), description: d.description, kind: d.kind, graph: sanitizeGraph(d.graph), settings: normalizeSettings(d.settings) });
 
 // Node id -> live counts for the canvas, from the stats route rollup.
 function nodeCounts(stats, graph) {
@@ -311,7 +314,7 @@ export function AutomationEditor({ record, onBack, onSaved, onDelete }) {
   }, [projectId, record.id, record.status, runKey]);
 
   const refSets = useMemo(
-    () => (refs.loaded ? { campaignIds: new Set(refs.campaigns.map((c) => c.id)), listIds: new Set(refs.lists.map((l) => l.id)), conditionSetIds: new Set(refs.conditionSets.map((c) => c.id)), goalIds: new Set(refs.goals.map((g) => g.id)) } : {}),
+    () => (refs.loaded ? { campaignIds: new Set(refs.campaigns.map((c) => c.id)), listIds: new Set(refs.lists.map((l) => l.id)), conditionSetIds: new Set(refs.conditionSets.map((c) => c.id)), goalIds: new Set(refs.goals.map((g) => g.id)), templates: new Map(refs.templates.map((t) => [t.id, t])) } : {}),
     [refs],
   );
   const validation = useMemo(() => validateAutomation({ graph: draft.graph, settings: draft.settings }, refSets), [draft.graph, draft.settings, refSets]);
@@ -342,10 +345,13 @@ export function AutomationEditor({ record, onBack, onSaved, onDelete }) {
     const saved = await persist(patch);
     if (saved && saved.kind !== record.kind) {
       toast.success(`Moved to ${KIND_COPY[saved.kind].title}.`);
+      forgetUnsaved();
       openRecordInTab(saved.id, KIND_COPY[saved.kind].title);
     }
     return saved;
   };
+
+  const { guard, dialog: leaveDialog } = useUnsavedChanges(dirty, { description: "Your edits to this automation haven't been saved.", onSave: save });
 
   const publish = async () => {
     if (validation.errors) {
@@ -411,7 +417,7 @@ export function AutomationEditor({ record, onBack, onSaved, onDelete }) {
   return (
     <MainScreenWrapper>
       <EditorHeader
-        back={{ label: copy.title, onClick: onBack }}
+        back={{ label: copy.title, onClick: () => guard(onBack) }}
         title={
           <InlineTitleInput
             value={draft.name}
@@ -537,6 +543,7 @@ export function AutomationEditor({ record, onBack, onSaved, onDelete }) {
         dirty={dirty}
         onDone={() => setRunKey((n) => n + 1)}
       />
+      {leaveDialog}
     </MainScreenWrapper>
   );
 }

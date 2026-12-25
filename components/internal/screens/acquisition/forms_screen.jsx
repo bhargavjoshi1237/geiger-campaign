@@ -24,12 +24,16 @@ import {
   LayoutTemplate,
 } from "lucide-react";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
+import { sameData } from "@/lib/workspace/same_data";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
+import { cn } from "@geiger/ui";
 import {
   ActionMenu,
   Badge,
@@ -75,8 +79,10 @@ import {
 import { getBrandKit } from "@/lib/supabase/brand_kits";
 import { getUser } from "@/lib/supabase/user";
 import { CONSENT_CHANNELS, CONSENT_CHANNEL_LABEL, defaultFormFields, formIssues } from "@/lib/acquisition/fields";
-import { FORM_SETTINGS_DEFAULTS, publicFormView } from "@/lib/acquisition/models";
+import { FORM_SETTINGS_DEFAULTS, NEW_FORM_SETTINGS, publicFormView } from "@/lib/acquisition/models";
+import { csvFileName, visitorCsv } from "@/lib/acquisition/csv";
 import { isHttpUrl } from "@/lib/acquisition/tracking";
+import { downloadCsv } from "@/lib/audience/csv";
 import { brandCssVars } from "@/lib/content/brand";
 import { PublicForm } from "@/lib/acquisition/ui/public_form";
 import { FormFieldBuilder } from "./form_builder";
@@ -93,6 +99,7 @@ import {
   percent,
 } from "./constants";
 import { ConfigNotice, CopyField, DeleteDialog, copyText, useAcquisitionStatus } from "./shared";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const KIND_FILTER_OPTIONS = [{ value: "all", label: "All types" }, ...FORM_KINDS.map((k) => ({ value: k.value, label: k.label }))];
 const STATUS_FILTER_OPTIONS = filterOptions("All statuses", FORM_STATUS_MAP);
@@ -124,28 +131,20 @@ const toDraft = (f) => ({
 const submissionsCsv = (rows, fields) => {
   const keys = fields.filter((f) => f.type !== "consent").map((f) => f.key);
   const header = ["submitted_at", "status", ...keys, "consent", "utm_source", "utm_medium", "utm_campaign", "source_url"];
-  const esc = (v) => {
-    const s = v == null ? "" : String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const lines = rows.map((r) =>
-    [
-      r.createdAt,
-      r.status,
-      ...keys.map((k) => r.data?.[k]),
-      Object.entries(r.consent || {})
-        .filter(([, v]) => v)
-        .map(([k]) => k)
-        .join(" "),
-      r.utm?.source,
-      r.utm?.medium,
-      r.utm?.campaign,
-      r.sourceUrl,
-    ]
-      .map(esc)
-      .join(","),
-  );
-  return [header.join(","), ...lines].join("\n");
+  const lines = rows.map((r) => [
+    r.createdAt,
+    r.status,
+    ...keys.map((k) => r.data?.[k]),
+    Object.entries(r.consent || {})
+      .filter(([, v]) => v)
+      .map(([k]) => k)
+      .join(" "),
+    r.utm?.source,
+    r.utm?.medium,
+    r.utm?.campaign,
+    r.sourceUrl,
+  ]);
+  return visitorCsv([header, ...lines]);
 };
 
 function CreateFormDialog({ open, onOpenChange, onCreate, lists, pending }) {
@@ -294,9 +293,10 @@ function FormEditor({ record, projectId, lists, brand, status, baseUrl, canEdit,
   const [draft, setDraft] = useState(() => toDraft(record));
   const [saving, setSaving] = useState(false);
   const [submissions, setSubmissions] = useState(null);
+  const [exporting, setExporting] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
   const setS = (key) => (value) => setDraft((d) => ({ ...d, settings: { ...d.settings, [key]: value } }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record));
+  const dirty = !sameData(draft, toDraft(record));
   const primary = PRIMARY_ACTION[record.status] || PRIMARY_ACTION.draft;
   const s = draft.settings;
 
@@ -332,36 +332,41 @@ function FormEditor({ record, projectId, lists, brand, status, baseUrl, canEdit,
     const next = { ...draft, ...patch, name: draft.name.trim() || "Untitled form" };
     if ((patch.status === "live" || (record.status === "live" && !patch.status)) && issues.length) {
       toast.error(issues[0]);
-      return;
+      return false;
     }
     setSaving(true);
     const ok = await onSave(record.id, next, message);
     setSaving(false);
     if (ok) setDraft(toDraft({ ...record, ...next }));
+    return ok;
   };
+  const unsaved = useUnsavedChanges(dirty && canEdit, { description: "Your edits to this form haven't been saved.", onSave: () => save() });
 
   const listNames = (s.listIds || []).map((id) => lists.find((l) => l.id === id)?.name).filter(Boolean);
+  const confirmingLists = lists.filter((l) => l.doubleOptIn && (s.listIds || []).includes(l.id));
   const viewCount = record.viewCount;
   const performance = [
     { label: "Views", value: viewCount ? formatNumber(viewCount) : "—", icon: Eye, hint: viewCount ? "Times the form was shown" : "Not shown yet" },
     { label: "Submissions", value: record.submissionCount ? formatNumber(record.submissionCount) : "—", icon: Inbox, hint: record.lastSubmissionAt ? `Last ${formatDate(record.lastSubmissionAt, { time: true })}` : "None yet" },
-    { label: "Conversion", value: percent(record.submissionCount, viewCount), icon: Target, hint: "Submissions per view" },
+    { label: "Conversion", value: statValue(percent(record.submissionCount, viewCount)), icon: Target, hint: "Submissions per view" },
   ];
 
-  const exportCsv = () => {
-    if (!submissions?.length) return;
-    const blob = new Blob([submissionsCsv(submissions, record.fields)], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${(record.name || "form").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-submissions.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  // The table shows the latest ones; the file has them all.
+  const exportCsv = async () => {
+    setExporting(true);
+    const rows = await listFormSubmissions(projectId, { formId: record.id, limit: 50000 });
+    setExporting(false);
+    if (!rows) {
+      toast.error("Couldn't export the submissions.");
+      return;
+    }
+    downloadCsv(csvFileName(record.name, "submissions"), submissionsCsv(rows, record.fields));
   };
 
   return (
     <EditorShell
-      back={{ label: "Back", onClick: onBack }}
+      back={{ label: "Back", onClick: () => unsaved.guard(onBack) }}
+      after={unsaved.dialog}
       title={
         <InlineTitleInput
           value={draft.name}
@@ -407,8 +412,8 @@ function FormEditor({ record, projectId, lists, brand, status, baseUrl, canEdit,
                 bare
                 title="Recent submissions"
                 action={
-                  <Button size="sm" variant="outline" className={OUTLINE_BUTTON} disabled={!submissions?.length} onClick={exportCsv}>
-                    <Download className="h-3.5 w-3.5" /> Export CSV
+                  <Button size="sm" variant="outline" className={OUTLINE_BUTTON} disabled={!submissions?.length || exporting} onClick={exportCsv}>
+                    {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} Export CSV
                   </Button>
                 }
               >
@@ -443,11 +448,9 @@ function FormEditor({ record, projectId, lists, brand, status, baseUrl, canEdit,
 
           {active === "delivery" ? (
             <div className="space-y-6">
-              {s.doubleOptIn && status && (!status.signingConfigured || !status.emailConfigured) ? (
+              {(s.doubleOptIn || confirmingLists.length) && status && (!status.signingConfigured || !status.emailConfigured) ? (
                 <ConfigNotice title="Confirmation emails can't be sent yet">
-                  {!status.signingConfigured ? "Set CAMPAIGN_SIGNING_SECRET on the server so confirm links can be signed. " : null}
-                  {!status.emailConfigured ? "Set GEIGER_EMAIL_API_KEY so the email can leave through Geiger Dash. " : null}
-                  Until then, new contacts stay pending.
+                  Email isn&apos;t switched on for this workspace yet. Until it is, new contacts stay pending.
                 </ConfigNotice>
               ) : null}
               <SectionCard bare title="Lists" description="New and existing contacts who submit are subscribed to every list ticked here.">
@@ -461,7 +464,7 @@ function FormEditor({ record, projectId, lists, brand, status, baseUrl, canEdit,
                         <SettingRow
                           key={l.id}
                           title={l.name}
-                          description={l.doubleOptIn ? "This list asks for double opt-in" : undefined}
+                          description={l.doubleOptIn ? "People confirm by email before they join this list" : undefined}
                           control={
                             <Switch
                               checked={checked}
@@ -511,8 +514,19 @@ function FormEditor({ record, projectId, lists, brand, status, baseUrl, canEdit,
                 <SettingsList>
                   <SettingRow
                     title="Double opt-in"
-                    description="Email a confirmation link first. Contacts and list memberships stay pending until they click it."
-                    control={<Switch checked={Boolean(s.doubleOptIn)} disabled={!canEdit} aria-label="Double opt-in" onCheckedChange={setS("doubleOptIn")} />}
+                    description={
+                      confirmingLists.length
+                        ? `Always on for this form, because ${confirmingLists.map((l) => l.name).join(", ")} ${confirmingLists.length === 1 ? "requires" : "require"} it.`
+                        : "Email a confirmation link first. Contacts and list memberships stay pending until they click it."
+                    }
+                    control={
+                      <Switch
+                        checked={Boolean(s.doubleOptIn) || confirmingLists.length > 0}
+                        disabled={!canEdit || confirmingLists.length > 0}
+                        aria-label="Double opt-in"
+                        onCheckedChange={setS("doubleOptIn")}
+                      />
+                    }
                   />
                 </SettingsList>
               </SectionCard>
@@ -521,6 +535,30 @@ function FormEditor({ record, projectId, lists, brand, status, baseUrl, canEdit,
 
           {active === "consent" ? (
             <div className="space-y-6">
+              {!s.consentText?.trim() ? (
+                <ConfigNotice title="No consent statement">
+                  Without one, submitting this form records no consent: no channel below counts, and there is nothing to show if someone asks what they agreed to.
+                  {canEdit ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className={cn(OUTLINE_BUTTON, "mt-3 flex")}
+                      onClick={() =>
+                        setDraft((d) => ({
+                          ...d,
+                          settings: {
+                            ...d.settings,
+                            consentText: NEW_FORM_SETTINGS.consentText,
+                            consentChannels: d.settings.consentChannels?.length ? d.settings.consentChannels : NEW_FORM_SETTINGS.consentChannels,
+                          },
+                        }))
+                      }
+                    >
+                      Use the standard statement
+                    </Button>
+                  ) : null}
+                </ConfigNotice>
+              ) : null}
               <SectionCard bare title="Consent by submitting" description="Channels people opt into just by submitting. Show the statement so the opt-in is informed.">
                 <div className="space-y-4">
                   <Field label="Consent statement" htmlFor="fe-consent" hint="Shown above the submit button and stored as proof on each consent record.">
@@ -596,10 +634,12 @@ function FormEditor({ record, projectId, lists, brand, status, baseUrl, canEdit,
           {active === "embed" ? (
             <div className="space-y-5">
               {record.status !== "live" ? (
-                <ConfigNotice title="This form is a draft">Publish it before sharing — until then the link and embed show a closed message.</ConfigNotice>
+                <ConfigNotice title={record.status === "draft" ? "This form is a draft" : "This form isn't live"}>
+                  Publish it before sharing. Until then the link says the form is closed, and the embed shows nothing on your site.
+                </ConfigNotice>
               ) : null}
               {status && !status.ingestConfigured ? (
-                <ConfigNotice title="Submissions can't be received on this deployment">Set SUPABASE_SERVICE_ROLE_KEY on the server so public submissions can be stored.</ConfigNotice>
+                <ConfigNotice title="Submissions can't be received yet">Public forms aren&apos;t switched on for this workspace yet.</ConfigNotice>
               ) : null}
               <SectionCard
                 title="Hosted page"
@@ -680,7 +720,7 @@ export function FormsScreen() {
       { label: "Forms", value: formatNumber(forms.length) },
       { label: "Live", value: formatNumber(live) },
       { label: "Submissions", value: formatNumber(submissions) },
-      { label: "Conversion", value: percent(viewed.reduce((s, f) => s + f.submissionCount, 0), viewed.reduce((s, f) => s + f.viewCount, 0)) },
+      { label: "Conversion", value: statValue(percent(viewed.reduce((s, f) => s + f.submissionCount, 0), viewed.reduce((s, f) => s + f.viewCount, 0))) },
     ];
   }, [forms]);
 
@@ -695,7 +735,7 @@ export function FormsScreen() {
       kind,
       status: "draft",
       fields: defaultFormFields(),
-      settings: { ...FORM_SETTINGS_DEFAULTS, listIds },
+      settings: { ...NEW_FORM_SETTINGS, listIds },
       createdBy: user?.id ?? null,
     });
     setCreating(false);
@@ -761,7 +801,10 @@ export function FormsScreen() {
       return;
     }
     setForms((p) => p.filter((x) => x.id !== f.id));
-    if (recordId === f.id) closeRecord();
+    if (recordId === f.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success(`Deleted "${f.name}".`);
   };
 

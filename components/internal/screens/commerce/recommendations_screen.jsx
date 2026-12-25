@@ -8,6 +8,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import { apiPost } from "@/lib/api/client";
@@ -19,11 +20,12 @@ import {
   softDeleteRecommendationRule,
   updateRecommendationRule,
 } from "@/lib/supabase/recommendation_rules";
-import { countProducts, listProducts } from "@/lib/supabase/products";
+import { countProducts, listProductCategories, listProducts } from "@/lib/supabase/products";
 import { countOrders } from "@/lib/supabase/orders";
 import { listStores } from "@/lib/supabase/stores";
 import { listContacts } from "@/lib/supabase/contacts";
 import { STRATEGY_INFO, STRATEGY_KEYS } from "@/lib/commerce/recommendations";
+import { productsTag } from "@/lib/data/merge_fields";
 import {
   Badge,
   Button,
@@ -61,19 +63,18 @@ import {
   PLACEMENT_OPTIONS,
   RULE_STATUS_MAP,
   STRATEGY_MAP,
-  count,
   daysAgoIso,
-  money,
   toFilterOptions,
 } from "./constants";
 import { ConfirmDialog, CopyField, ListEmpty, ProductThumb } from "./commerce_ui";
+import { SearchPicker } from "./search_picker";
+import { useCommerceFormat } from "./use_commerce_format";
 
 const STRATEGY_FILTER_OPTIONS = toFilterOptions(STRATEGY_MAP, "All strategies");
 const STATUS_FILTER_OPTIONS = toFilterOptions(RULE_STATUS_MAP, "All statuses");
 const ITEM_COUNTS = ["2", "3", "4", "6", "8"];
 const WINDOW_OPTIONS = ["7", "14", "30", "60", "90", "180", "365"];
 const ALL_STORES = "all";
-const NONE = "none";
 
 const RULE_NAV = [
   { key: "details", label: "Details", icon: FileText, desc: "Name the rule and choose how products are picked." },
@@ -182,27 +183,19 @@ const NEEDS_COPY = {
 };
 
 function PreviewSection({ projectId, draft }) {
+  const { count, money } = useCommerceFormat();
   const rule = useMemo(() => draftToRule(draft), [draft]);
   const ruleKey = JSON.stringify(rule);
-  const [products, setProducts] = useState(null);
-  const [contacts, setContacts] = useState(null);
-  const [productId, setProductId] = useState(NONE);
-  const [contactId, setContactId] = useState(NONE);
+  const [product, setProduct] = useState(null);
+  const [contact, setContact] = useState(null);
   const [state, setState] = useState({ loading: true, data: null, error: "" });
   const wantsProduct = draft.strategy === "also_bought";
   const wantsContact = draft.strategy === "recently_viewed" || draft.strategy === "also_bought" || draft.excludePurchased;
+  const contactId = contact?.id || null;
+  const productId = product?.id || null;
 
-  useEffect(() => {
-    let alive = true;
-    Promise.all([listProducts(projectId, { status: "active", limit: 500 }), listContacts(projectId, { limit: 300 })]).then(([p, c]) => {
-      if (!alive) return;
-      setProducts(p ?? []);
-      setContacts((c ?? []).filter((x) => x.email));
-    });
-    return () => {
-      alive = false;
-    };
-  }, [projectId]);
+  const findProducts = async (search) => (await listProducts(projectId, { status: "active", search, limit: 20 }))?.map((p) => ({ id: p.id, label: p.title, sub: p.sku }));
+  const findContacts = async (search) => (await listContacts(projectId, { search, limit: 20 }))?.map((c) => ({ id: c.id, label: c.name, sub: c.email && c.email !== c.name ? c.email : "" }));
 
   useEffect(() => {
     let alive = true;
@@ -210,8 +203,8 @@ function PreviewSection({ projectId, draft }) {
       setState((s) => ({ ...s, loading: true }));
       const res = await apiPost(`/api/projects/${projectId}/commerce/recommendations/preview`, {
         rule: JSON.parse(ruleKey),
-        contactId: contactId === NONE ? null : contactId,
-        productId: productId === NONE ? null : productId,
+        contactId,
+        productId,
       });
       if (!alive) return;
       setState({ loading: false, data: res.ok ? res.data : null, error: res.ok ? "" : res.error });
@@ -231,24 +224,12 @@ function PreviewSection({ projectId, draft }) {
           <div className="grid gap-4 sm:grid-cols-2">
             {wantsProduct ? (
               <Field label="Seed product" hint="The product a shopper viewed, carted or bought.">
-                <Select value={productId} onValueChange={setProductId}>
-                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={NONE}>{contactId === NONE ? "None" : "Shopper's latest order"}</SelectItem>
-                    {(products || []).map((p) => <SelectItem key={p.id} value={p.id}>{p.title}</SelectItem>)}
-                  </SelectContent>
-                </Select>
+                <SearchPicker value={product} onChange={setProduct} load={findProducts} emptyLabel={contactId ? "Shopper's latest order" : "None"} searchPlaceholder="Search products…" ariaLabel="Seed product" />
               </Field>
             ) : null}
             {wantsContact ? (
               <Field label="Preview as shopper" hint="Uses their views and purchases.">
-                <Select value={contactId} onValueChange={setContactId}>
-                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={NONE}>Anonymous shopper</SelectItem>
-                    {(contacts || []).map((c) => <SelectItem key={c.id} value={c.id}>{c.name === c.email ? c.email : `${c.name} · ${c.email}`}</SelectItem>)}
-                  </SelectContent>
-                </Select>
+                <SearchPicker value={contact} onChange={setContact} load={findContacts} emptyLabel="Someone new" searchPlaceholder="Search contacts…" ariaLabel="Preview as shopper" />
               </Field>
             ) : null}
           </div>
@@ -266,7 +247,7 @@ function PreviewSection({ projectId, draft }) {
           <LoadingArea size={40} label="Computing preview" className="py-8" />
         ) : (
           <div className="space-y-4">
-            {data.needs ? <p className="rounded-lg border border-border bg-surface-card px-3 py-2 text-xs text-text-secondary">{NEEDS_COPY[data.needs]}{data.items.length ? " Showing fallback best sellers meanwhile." : ""}</p> : null}
+            {data.needs ? <p className="rounded-lg border border-border bg-surface-card px-3 py-2 text-xs text-text-secondary">{NEEDS_COPY[data.needs]}{data.items.length ? " Meanwhile it shows best sellers and new products." : ""}</p> : null}
             {data.items.length ? (
               <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 {data.items.map((item, i) => (
@@ -346,6 +327,7 @@ function RuleEditor({ projectId, record, stores, categories, canEdit, onBack, on
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -416,13 +398,17 @@ function RuleEditor({ projectId, record, stores, categories, canEdit, onBack, on
               <SettingsList className="mt-5 border-t border-border pt-4">
                 <SettingRow
                   title="Active"
-                  description="Paused rules return nothing to product blocks until resumed."
+                  description="While paused, the tag shows its fallback text, or nothing."
                   checked={draft.status === "active"}
                   onCheckedChange={(on) => canEdit && set("status")(on ? "active" : "paused")}
                 />
               </SettingsList>
-              <Field label="Rule id" hint="Product blocks reference the rule by this id." className="mt-5 border-t border-border pt-4">
-                <CopyField value={record.id} label="Rule id" />
+              <Field
+                label="Use it in an email"
+                hint="Paste this tag into a text block, on a line of its own. It becomes a grid with picture, name, price and link, picked for each contact. In a text message it becomes a plain list."
+                className="mt-5 border-t border-border pt-4"
+              >
+                <CopyField value={`{{${productsTag(record)}}}`} label="Email tag" />
               </Field>
             </SectionCard>
           ) : null}
@@ -478,7 +464,7 @@ function RuleEditor({ projectId, record, stores, categories, canEdit, onBack, on
               <SettingsList className="mt-5 border-t border-border pt-4">
                 <SettingRow title="In stock only" description="Skip products with zero inventory." checked={draft.inStockOnly} onCheckedChange={(v) => canEdit && set("inStockOnly")(v)} />
                 <SettingRow title="Skip what the shopper bought" description="Leave out products the recipient already ordered." checked={draft.excludePurchased} onCheckedChange={(v) => canEdit && set("excludePurchased")(v)} />
-                <SettingRow title="Fill with best sellers" description="When the strategy finds too few products, top up with best sellers." checked={draft.fallback} onCheckedChange={(v) => canEdit && set("fallback")(v)} />
+                <SettingRow title="Always fill the block" description="When too few products fit, or a contact has no history yet, add best sellers and then your newest products." checked={draft.fallback} onCheckedChange={(v) => canEdit && set("fallback")(v)} />
               </SettingsList>
             </SectionCard>
           ) : null}
@@ -493,6 +479,7 @@ function RuleEditor({ projectId, record, stores, categories, canEdit, onBack, on
 export function RecommendationsScreen() {
   const { projectId } = useProject();
   const canEdit = useCan("campaign.commerce.edit");
+  const { countStat } = useCommerceFormat();
   const [rules, setRules] = useState([]);
   const [stores, setStores] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -513,13 +500,13 @@ export function RecommendationsScreen() {
       listStores(projectId),
       countProducts(projectId, { status: "active" }),
       countOrders(projectId, { since: daysAgoIso(90) }),
-      listProducts(projectId, { status: "active", limit: 2000 }),
-    ]).then(([rows, storeRows, products, orders, productRows]) => {
+      listProductCategories(projectId, { status: "active" }),
+    ]).then(([rows, storeRows, products, orders, categoryNames]) => {
       if (!alive) return;
       setRules(rows ?? []);
       setStores(storeRows ?? []);
       setBasis({ products, orders });
-      setCategories([...new Set((productRows ?? []).flatMap((p) => p.categories))].sort((a, b) => a.localeCompare(b)));
+      setCategories(categoryNames ?? []);
       setLoading(false);
     });
     return () => {
@@ -539,12 +526,12 @@ export function RecommendationsScreen() {
 
   const stats = useMemo(
     () => [
-      { label: "Rules", value: count(rules.length) },
-      { label: "Active", value: count(rules.filter((r) => r.status === "active").length) },
-      { label: "Active products", value: basis.products == null ? "—" : count(basis.products), footer: "Eligible to recommend" },
-      { label: "Orders (90d)", value: basis.orders == null ? "—" : count(basis.orders), footer: "What rankings learn from" },
+      { label: "Rules", value: countStat(rules.length) },
+      { label: "Active", value: countStat(rules.filter((r) => r.status === "active").length) },
+      { label: "Active products", value: basis.products == null ? "—" : countStat(basis.products), footer: "Eligible to recommend" },
+      { label: "Orders (90d)", value: basis.orders == null ? "—" : countStat(basis.orders), footer: "What rankings learn from" },
     ],
-    [rules, basis],
+    [rules, basis, countStat],
   );
 
   const pager = usePagination(filtered, { resetKey: `${query}|${strategyFilter}|${statusFilter}` });
@@ -596,7 +583,10 @@ export function RecommendationsScreen() {
   const handleDelete = async (r) => {
     setDeleteTarget(null);
     setRules((p) => p.filter((x) => x.id !== r.id));
-    if (String(r.id) === recordId) closeRecord();
+    if (String(r.id) === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (await softDeleteRecommendationRule(r.id)) {
       toast.success(`Deleted "${r.name}".`);
     } else {
@@ -612,7 +602,7 @@ export function RecommendationsScreen() {
       title="Delete rule"
       description={
         <>
-          Delete <span className="font-medium text-foreground">{deleteTarget?.name}</span>? Product blocks using it show nothing until they point at another rule.
+          Delete <span className="font-medium text-foreground">{deleteTarget?.name}</span>? Messages with its tag show their fallback text, or nothing, from now on.
         </>
       }
       confirmLabel="Delete"

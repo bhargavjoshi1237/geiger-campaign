@@ -24,7 +24,7 @@ export async function GET(request) {
     const { user } = await requirePermission(state.projectId, MANAGE);
     if (user.id !== state.userId) return back({ social_error: "This connect link was started by someone else." });
     const db = adminClient();
-    if (!db) return back({ social_error: "SUPABASE_SERVICE_ROLE_KEY isn't configured on the server." });
+    if (!db) return back({ social_error: "TikTok login isn't switched on for this workspace yet." });
     const result = await completeTikTokConnect(db, state, code);
     if (!result.connected) return back({ social_error: result.error });
     return back({ social_connected: "1" });

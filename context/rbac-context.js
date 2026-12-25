@@ -84,10 +84,14 @@ export function RbacProvider({ children }) {
       listUserGrants(projectId, uid),
     ]);
 
-    // No grant yet: seed the catalog's roles, then let the definer RPC map their org role (it refuses revoked users).
+    // Missing system roles are seeded and older ones brought up to date on every load, whoever opens the project.
+    if (roleRows) {
+      const seeded = await ensureSystemRoles(projectId, { createdBy: uid, roles: roleRows });
+      if (seeded.length) roleRows = seeded;
+    }
+
+    // No grant yet: the definer RPC maps their org role (it refuses revoked users).
     if (grantRows && grantRows.length === 0) {
-      const seeded = await ensureSystemRoles(projectId, uid);
-      if (seeded?.length) roleRows = seeded;
       if (await ensureMembership(projectId)) {
         const [freshRoles, freshGrants] = await Promise.all([
           listRoles(projectId),
@@ -121,9 +125,14 @@ export function RbacProvider({ children }) {
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
     let alive = true;
-    load().then((result) => {
-      if (alive) apply(result);
-    });
+    load()
+      .catch((e) => {
+        console.error("[rbac.load]", e);
+        return { uid: null, roleRows: null, grantRows: null };
+      })
+      .then((result) => {
+        if (alive) apply(result);
+      });
     return () => {
       alive = false;
     };

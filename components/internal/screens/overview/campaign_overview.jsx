@@ -60,10 +60,13 @@ import {
   cn,
 } from "@geiger/ui";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
+import { statValue } from "@/components/internal/shared/stat_value";
 import { CAMPAIGN_STATUS_MAP } from "@/components/internal/screens/campaigns/constants";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { useReportSources } from "@/components/internal/screens/reporting/use_report_sources";
+import { useReportFormat } from "@/components/internal/screens/reporting/use_report_format";
 import {
+  OtherCurrenciesNote,
   ReportFailed,
   ReportLoading,
   SERIES,
@@ -81,10 +84,10 @@ import {
   sendTime,
   summarize,
 } from "@/lib/reporting/aggregate";
-import { attributionTotals, creditsBy } from "@/lib/reporting/attribution";
-import { formatCurrency, formatNumber, formatPercent } from "@/lib/reporting/format";
+import { attributionTotals, creditsBy, otherRevenue } from "@/lib/reporting/attribution";
 import { channelLabel, prepareSources } from "@/lib/reporting/query";
 import { DAY, DEFAULT_RANGE, bucketKey, buildBuckets, inWindow, rangeLabel, resolveRange, toTime } from "@/lib/reporting/ranges";
+import { useWorkspaceLocale } from "@/lib/settings/use_workspace_locale";
 
 // Monochrome chart inks from the suite's chart tokens; the donut/radar outline matches the card surface.
 const INK = SERIES[0];
@@ -118,8 +121,9 @@ const URGENCY_LABELS = { urgent: "Urgent", soon: "Soon", routine: "Routine" };
 const HIGH_BOUNCE_RATE = 0.02;
 
 const scopeRows = (rows, scope, key = "campaignId") => (scope.length ? rows.filter((r) => scope.includes(r[key])) : rows);
-const compactLabel = (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v);
 const toPct = (rate) => Math.round(Math.max(0, Math.min(1, rate || 0)) * 100);
+// A 0..1 rate in the workspace's number format; a dash when nothing was sent to measure.
+const showRate = (rate, percent) => (Number.isFinite(rate) ? percent(rate * 100) : "—");
 
 // Attributed revenue per bucket, counting only the credit share that went to the scoped campaigns.
 function revenueSeries(rows, range, scope) {
@@ -129,7 +133,7 @@ function revenueSeries(rows, range, scope) {
   for (const row of rows) {
     if (!inWindow(row.at, range.start, range.end)) continue;
     const weight = row.credits.reduce((s, c) => s + (!scope.length || scope.includes(c.campaignId) ? c.weight : 0), 0);
-    const i = index.get(bucketKey(row.at, range.bucket));
+    const i = index.get(bucketKey(row.at, range.bucket, range.timezone));
     if (weight && i != null) totals[i] += row.revenue * weight;
   }
   return totals;
@@ -255,6 +259,7 @@ function CampaignScopeSelect({ campaigns, selected, onChange }) {
 // --- Performance over time (line) -------------------------------------------------------------------
 
 function PerformanceTrendWidget({ deliveries, attributed, range, campaigns, currency }) {
+  const { money, number, compact } = useWorkspaceLocale();
   const [metric, setMetric] = useState("sends");
   const [scope, setScope] = useState([]);
   const selected = TREND_METRICS.find((m) => m.value === metric) || TREND_METRICS[0];
@@ -268,7 +273,7 @@ function PerformanceTrendWidget({ deliveries, attributed, range, campaigns, curr
   const data = series.map((r) => ({ label: r.label, value: r[metric] }));
   const hasData = data.some((r) => r.value > 0);
   const isRevenue = metric === "revenue";
-  const formatValue = (v) => (isRevenue ? formatCurrency(v, currency) : formatNumber(v));
+  const showMoney = (v) => money(v, { currency, cents: "auto" });
   const showLabels = data.length <= 14;
 
   const header = (
@@ -299,7 +304,7 @@ function PerformanceTrendWidget({ deliveries, attributed, range, campaigns, curr
                   <ChartTooltipContent
                     indicator="line"
                     className={TOOLTIP_CLASS}
-                    formatter={(value) => <span className="font-medium tabular-nums text-foreground">{formatValue(value)}</span>}
+                    formatter={(value) => <span className="font-medium tabular-nums text-foreground">{isRevenue ? showMoney(value) : number(value)}</span>}
                   />
                 }
               />
@@ -319,7 +324,7 @@ function PerformanceTrendWidget({ deliveries, attributed, range, campaigns, curr
                     offset={10}
                     className="fill-foreground"
                     fontSize={11}
-                    formatter={(v) => (isRevenue ? formatCurrency(v, currency) : compactLabel(v))}
+                    formatter={(v) => (isRevenue ? showMoney(v) : compact(v))}
                   />
                 ) : null}
               </Line>
@@ -340,6 +345,7 @@ function PerformanceTrendWidget({ deliveries, attributed, range, campaigns, curr
 // --- Channel mix (donut) ----------------------------------------------------------------------------
 
 function ChannelMixWidget({ deliveries }) {
+  const { number, compact } = useWorkspaceLocale();
   const mix = useMemo(() => {
     const sorted = [...groupBy(deliveries, (d) => d.channel).entries()]
       .map(([channel, rows]) => ({ key: channel, label: channelLabel(channel), value: summarize(rows).sends }))
@@ -405,14 +411,14 @@ function ChannelMixWidget({ deliveries }) {
           </PieChart>
         </ChartContainer>
         <div className="pointer-events-none absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center">
-          <span className="text-3xl font-bold leading-none text-foreground">{compactLabel(selectedItem.value)}</span>
+          <span className="text-3xl font-bold leading-none text-foreground">{compact(selectedItem.value)}</span>
           <span className="mt-1 text-xs font-medium text-muted-foreground">
             {total > 0 ? Math.round((selectedItem.value / total) * 100) : 0}% share
           </span>
         </div>
       </div>
       <p className="mt-2 text-center text-xs text-text-secondary">
-        {formatNumber(selectedItem.value)} of {formatNumber(total)} messages via {selectedItem.label}
+        {number(selectedItem.value)} of {number(total)} messages via {selectedItem.label}
       </p>
     </WidgetShell>
   );
@@ -421,6 +427,7 @@ function ChannelMixWidget({ deliveries }) {
 // --- Engagement funnel (radar) ----------------------------------------------------------------------
 
 function EngagementFunnelWidget({ summary }) {
+  const { number } = useWorkspaceLocale();
   const stages = [
     { key: "sent", label: "Messages sent", short: "Sent", value: summary.sends },
     { key: "delivered", label: "Delivered", short: "Delivered", value: summary.delivered },
@@ -458,7 +465,7 @@ function EngagementFunnelWidget({ summary }) {
                       <span className="flex w-full items-center justify-between gap-3">
                         <span className="text-muted-foreground">{item.payload.label}</span>
                         <span className="font-medium tabular-nums text-foreground">
-                          {formatNumber(item.payload.value)} · {item.payload.share}%
+                          {number(item.payload.value)} · {item.payload.share}%
                         </span>
                       </span>
                     )}
@@ -489,11 +496,12 @@ function EngagementFunnelWidget({ summary }) {
 // --- Rate gauge (radial) ----------------------------------------------------------------------------
 
 function GaugeWidget({ title, subtitle, caption, noun, part, whole, deliveries, campaigns }) {
+  const { number } = useWorkspaceLocale();
   const [scope, setScope] = useState([]);
   const totals = useMemo(() => summarize(scopeRows(deliveries, scope)), [deliveries, scope]);
   const pct = toPct(totals[whole] > 0 ? totals[part] / totals[whole] : 0);
   const endAngle = 90 - (pct / 100) * 360;
-  const footnote = totals[whole] > 0 ? `${formatNumber(totals[part])} of ${formatNumber(totals[whole])} ${noun}` : "No sends in this period";
+  const footnote = totals[whole] > 0 ? `${number(totals[part])} of ${number(totals[whole])} ${noun.toLowerCase()}` : "No sends in this period";
 
   return (
     <WidgetShell contentClassName="flex flex-col">
@@ -537,6 +545,7 @@ function GaugeWidget({ title, subtitle, caption, noun, part, whole, deliveries, 
 // --- Top performing campaigns -----------------------------------------------------------------------
 
 function TopCampaignsTable({ rows, campaigns, baseline, currency, onOpen }) {
+  const { money, number, percent } = useWorkspaceLocale();
   const [sortBy, setSortBy] = useState("revenue");
   const [scope, setScope] = useState([]);
 
@@ -589,7 +598,7 @@ function TopCampaignsTable({ rows, campaigns, baseline, currency, onOpen }) {
                       <div className="flex flex-col gap-1">
                         <span className="font-medium text-foreground">{campaign.name || "Untitled campaign"}</span>
                         <p className="text-xs text-text-secondary">
-                          {channelLabel(campaign.channel)} · {formatNumber(rollup.delivered)} delivered
+                          {channelLabel(campaign.channel)} · {number(rollup.delivered)} delivered
                         </p>
                       </div>
                     </TableCell>
@@ -601,12 +610,12 @@ function TopCampaignsTable({ rows, campaigns, baseline, currency, onOpen }) {
                         <div className="h-1.5 overflow-hidden rounded-full bg-surface-hover">
                           <div className="h-full rounded-full bg-foreground" style={{ width: `${toPct(rollup.openRate)}%` }} />
                         </div>
-                        <p className="text-xs text-text-secondary">{formatPercent(rollup.openRate)}</p>
+                        <p className="text-xs text-text-secondary">{showRate(rollup.openRate, percent)}</p>
                       </div>
                     </TableCell>
-                    <TableCell className="tabular-nums text-muted-foreground">{formatPercent(rollup.clickRate)}</TableCell>
+                    <TableCell className="tabular-nums text-muted-foreground">{showRate(rollup.clickRate, percent)}</TableCell>
                     <TableCell className="text-right font-semibold tabular-nums text-foreground">
-                      {rollup.revenue ? formatCurrency(rollup.revenue, currency) : "—"}
+                      {rollup.revenue ? money(rollup.revenue, { currency, cents: "auto" }) : "—"}
                     </TableCell>
                     <TableCell>
                       <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap font-medium", meta.className)}>
@@ -643,6 +652,7 @@ function TopCampaignsTable({ rows, campaigns, baseline, currency, onOpen }) {
 // --- Needs attention --------------------------------------------------------------------------------
 
 function AttentionCard({ items, onOpen }) {
+  const { number } = useWorkspaceLocale();
   const sorted = [...items].sort((a, b) => URGENCY_ORDER.indexOf(a.urgency) - URGENCY_ORDER.indexOf(b.urgency));
   const open = items.reduce((s, i) => s + i.count, 0);
 
@@ -653,7 +663,7 @@ function AttentionCard({ items, onOpen }) {
         subtitle="Campaigns and sends waiting on you."
         action={
           <span className="shrink-0 rounded-md border border-border bg-surface-card px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-            {formatNumber(open)} open
+            {number(open)} open
           </span>
         }
       />
@@ -679,7 +689,7 @@ function AttentionCard({ items, onOpen }) {
                 </div>
                 <p className="mt-0.5 truncate text-xs text-text-secondary">{item.hint}</p>
               </div>
-              <span className="shrink-0 text-xl font-bold tabular-nums text-foreground">{formatNumber(item.count)}</span>
+              <span className="shrink-0 text-xl font-bold tabular-nums text-foreground">{number(item.count)}</span>
               <ChevronRight className="h-3 w-3 shrink-0 text-text-secondary transition-colors group-hover:text-foreground" />
             </button>
           );
@@ -696,6 +706,8 @@ const range = DEFAULT_RANGE;
 
 export function CampaignOverviewScreen() {
   const { setTab, openRecordInTab } = useWorkspaceUrl();
+  const { money, number, percent, currency: ownCurrency } = useWorkspaceLocale();
+  const fmt = useReportFormat();
   const { loading, failed, truncated, sources, loadedAt, reload } = useReportSources({
     range,
     include: ["campaigns", "deliveries", "events", "contacts"],
@@ -704,22 +716,31 @@ export function CampaignOverviewScreen() {
   const model = useMemo(() => {
     if (!sources || !loadedAt) return null;
     const p = prepareSources(sources);
-    const r = resolveRange(range, loadedAt);
+    const r = resolveRange(range, loadedAt, sources.general);
     const now = loadedAt.getTime();
     const windowDeliveries = deliveriesInWindow(p.deliveries, r.start, r.end);
     const current = summarize(windowDeliveries);
     const previous = summarize(deliveriesInWindow(p.deliveries, r.prevStart, r.prevEnd));
     const aud = audienceTotals(p.contacts, r.start, r.end);
     const audPrev = audienceTotals(p.contacts, r.prevStart, r.prevEnd);
-    const convNow = attributionTotals(p.attributedRows.filter((x) => inWindow(x.at, r.start, r.end)));
+    const salesNow = p.attributedRows.filter((x) => inWindow(x.at, r.start, r.end));
+    const convNow = attributionTotals(salesNow);
     const convPrev = attributionTotals(p.attributedRows.filter((x) => inWindow(x.at, r.prevStart, r.prevEnd)));
-    const currency = p.currency.currency;
+    // Sales keep the currency they were made in; without any, Settings -> General decides.
+    const currency = p.currency.currencies[0] || ownCurrency;
 
     const stats = [
-      deltaStat({ label: "Messages sent", value: current.sends, previous: previous.sends, range }),
-      deltaStat({ label: "Click rate", value: current.clickRate, previous: previous.clickRate, format: "percent", rate: true, range }),
-      deltaStat({ label: "Attributed revenue", value: convNow.attributedRevenue, previous: convPrev.attributedRevenue, format: "currency", currency, range }),
-      deltaStat({ label: "Audience growth", value: aud.net, previous: audPrev.net, range, display: `${aud.net > 0 ? "+" : ""}${formatNumber(aud.net)}` }),
+      deltaStat({ label: "Messages sent", value: current.sends, previous: previous.sends, range, fmt, display: number(current.sends) }),
+      deltaStat({ label: "Click rate", value: current.clickRate, previous: previous.clickRate, rate: true, range, fmt, display: statValue(showRate(current.clickRate, percent)) }),
+      deltaStat({
+        label: "Attributed revenue",
+        value: convNow.attributedRevenue,
+        previous: convPrev.attributedRevenue,
+        range,
+        fmt,
+        display: statValue(money(convNow.attributedRevenue, { currency, cents: "auto" })),
+      }),
+      deltaStat({ label: "Audience growth", value: aud.net, previous: audPrev.net, range, fmt, display: `${aud.net > 0 ? "+" : ""}${number(aud.net)}` }),
     ];
 
     const byCampaign = groupBy(p.deliveries, (d) => d.campaignId);
@@ -741,6 +762,7 @@ export function CampaignOverviewScreen() {
     return {
       currency,
       stats,
+      others: otherRevenue(salesNow),
       summary: current,
       range: r,
       deliveries: windowDeliveries,
@@ -757,12 +779,12 @@ export function CampaignOverviewScreen() {
         { key: "drafts", label: "Unsent drafts", hint: "Finish and schedule them", count: withStatus("draft"), icon: FileText, urgency: "routine", tab: "All Campaigns" },
       ],
       header: [
-        { label: "Campaigns", value: formatNumber(p.campaigns.length) },
-        { label: "Scheduled", value: formatNumber(scheduled.length) },
-        { label: "Subscribers", value: formatNumber(p.contacts.filter((c) => c.status === "subscribed").length) },
+        { label: "Campaigns", value: number(p.campaigns.length) },
+        { label: "Scheduled", value: number(scheduled.length) },
+        { label: "Subscribers", value: number(p.contacts.filter((c) => c.status === "subscribed").length) },
       ],
     };
-  }, [sources, loadedAt]);
+  }, [sources, loadedAt, money, number, percent, ownCurrency, fmt]);
 
   const openCampaign = (c) => openRecordInTab(String(c.id), "All Campaigns");
 
@@ -777,6 +799,7 @@ export function CampaignOverviewScreen() {
       ) : (
         <>
           <StatsBar stats={model.stats} columns={4} />
+          <OtherCurrenciesNote others={model.others} />
           <TruncatedNote show={truncated} />
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">

@@ -11,6 +11,7 @@ import { useRbac } from "@/context/rbac-context";
 import {
   createRole,
   grantRole,
+  isProjectAdministrator,
   listMembers,
   listRoles,
   revokeMember,
@@ -18,6 +19,7 @@ import {
   softDeleteRole,
   updateRole,
 } from "@/lib/supabase/rbac";
+import { canGrantRole } from "@/lib/rbac";
 import { TEAM_TABS } from "./team/constants";
 import { AddMemberDialog, MembersTab } from "./team/members_tab";
 import { CreateRoleDialog, RolesTab } from "./team/roles_tab";
@@ -25,7 +27,7 @@ import { CreateRoleDialog, RolesTab } from "./team/roles_tab";
 // Team & Roles: who holds which role in this project (campaign.role_grants) and what each role may do (public.roles).
 export function TeamRolesScreen() {
   const { projectId } = useProject();
-  const { can, userId, refresh: refreshRbac } = useRbac();
+  const { can, userId, isOwner, refresh: refreshRbac } = useRbac();
 
   const canInvite = can("campaign.team.invite");
   const canAssign = can("campaign.team.assign");
@@ -34,16 +36,24 @@ export function TeamRolesScreen() {
   const [tab, setTab] = useState("members");
   const [members, setMembers] = useState([]);
   const [roles, setRoles] = useState([]);
+  const [projectAdmin, setProjectAdmin] = useState(null);
   const [loading, setLoading] = useState(true);
   const [addOpen, setAddOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
 
+  // The same rule the database applies, so nobody is offered a role they can't give out or take away.
+  const isProjectAdmin = projectAdmin ?? isOwner;
+  const canGrant = useCallback((role) => canGrantRole(role, { can, isProjectAdmin }), [can, isProjectAdmin]);
+  const grantableRoles = useMemo(() => roles.filter(canGrant), [roles, canGrant]);
+
   const fetchAll = useCallback(async () => {
-    const [memberRows, roleRows] = await Promise.all([
+    const [memberRows, roleRows, admin] = await Promise.all([
       listMembers(projectId),
       listRoles(projectId),
+      isProjectAdministrator(projectId),
     ]);
-    return { memberRows: memberRows ?? [], roleRows: roleRows ?? [] };
+    if (memberRows === null || roleRows === null) toast.error("Couldn't load the team.");
+    return { memberRows: memberRows ?? [], roleRows: roleRows ?? [], admin };
   }, [projectId]);
 
   const reload = useCallback(async () => {
@@ -54,10 +64,11 @@ export function TeamRolesScreen() {
 
   useEffect(() => {
     let alive = true;
-    fetchAll().then(({ memberRows, roleRows }) => {
+    fetchAll().then(({ memberRows, roleRows, admin }) => {
       if (!alive) return;
       setMembers(memberRows);
       setRoles(roleRows);
+      setProjectAdmin(admin);
       setLoading(false);
     });
     return () => {
@@ -77,7 +88,7 @@ export function TeamRolesScreen() {
 
   const handleChangeRole = async (member, roleId) => {
     const role = roles.find((r) => r.id === roleId);
-    if (!role || roleId === member.roleId) return;
+    if (!role || roleId === member.roleId || !canGrant(role)) return;
     setMembers((prev) =>
       prev.map((m) =>
         m.userId === member.userId
@@ -137,7 +148,7 @@ export function TeamRolesScreen() {
     if (!saved) {
       setRoles(previous);
       toast.error("Couldn't save the role.");
-      return;
+      return null;
     }
     setRoles((prev) => prev.map((r) => (r.id === saved.id ? saved : r)));
     setMembers((prev) =>
@@ -146,6 +157,7 @@ export function TeamRolesScreen() {
     toast.success(`${saved.name} saved`);
     // Editing a role you hold changes what you can see.
     refreshRbac();
+    return saved;
   };
 
   const handleCreateRole = async (draft) => {
@@ -214,6 +226,7 @@ export function TeamRolesScreen() {
           currentUserId={userId}
           canAssign={canAssign}
           canInvite={canInvite}
+          canGrant={canGrant}
           onAddClick={() => setAddOpen(true)}
           onChangeRole={handleChangeRole}
           onRemove={handleRemove}
@@ -239,7 +252,7 @@ export function TeamRolesScreen() {
         open={addOpen}
         onOpenChange={setAddOpen}
         projectId={projectId}
-        roles={roles}
+        roles={grantableRoles}
         onAdd={handleAdd}
       />
       <CreateRoleDialog

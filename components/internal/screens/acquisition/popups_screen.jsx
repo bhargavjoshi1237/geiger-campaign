@@ -24,6 +24,9 @@ import {
   Zap,
 } from "lucide-react";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
+import { sameData } from "@/lib/workspace/same_data";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
@@ -66,7 +69,8 @@ import {
   cn,
 } from "@geiger/ui";
 import { createPopup, listPopups, softDeletePopup, updatePopup } from "@/lib/supabase/popups";
-import { listForms } from "@/lib/supabase/forms";
+import { listForms, updateForm } from "@/lib/supabase/forms";
+import { formIssues } from "@/lib/acquisition/fields";
 import { getBrandKit } from "@/lib/supabase/brand_kits";
 import { getUser } from "@/lib/supabase/user";
 import {
@@ -96,6 +100,7 @@ import {
   percent,
 } from "./constants";
 import { ConfigNotice, CopyField, DeleteDialog, copyText, useAcquisitionStatus } from "./shared";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const STATUS_FILTER_OPTIONS = filterOptions("All statuses", POPUP_STATUS_MAP);
 const TRIGGER_FILTER_OPTIONS = [{ value: "all", label: "All triggers" }, ...POPUP_TRIGGERS.map((t) => ({ value: t.value, label: t.label }))];
@@ -111,7 +116,7 @@ const POPUP_NAV = [
 const STATUS_ACTION = {
   active: { label: "Pause", icon: Pause, next: "paused", toast: "Popup paused. It stops showing right away." },
   paused: { label: "Resume", icon: Play, next: "active", toast: "Popup resumed." },
-  draft: { label: "Activate", icon: Rocket, next: "active", toast: "Popup is live on every page with the script." },
+  draft: { label: "Activate", icon: Rocket, next: "active", toast: "Popup is live. It shows on the pages where you added its script." },
 };
 
 const toDraft = (p) => ({ name: p.name, formId: p.formId || null, trigger: p.trigger, targeting: p.targeting, design: p.design });
@@ -247,6 +252,44 @@ function PopupPreview({ design, form, brand }) {
   );
 }
 
+// Asks what to do when a popup is about to go live with a form that isn't.
+function PublishFormDialog({ request, pending, onCancel, onConfirm }) {
+  const [shown, setShown] = useState(request);
+  if (request && request !== shown) setShown(request);
+  const issues = shown ? formIssues(shown.form.fields) : [];
+  return (
+    <Dialog open={Boolean(request)} onOpenChange={(next) => !next && !pending && onCancel()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{issues.length ? "The form isn't ready" : "Publish the form too?"}</DialogTitle>
+          <DialogDescription>
+            {issues.length
+              ? `This popup shows "${shown?.form.name}", which can't be published yet. Fix this in Forms first:`
+              : `This popup shows "${shown?.form.name}", which isn't live. A popup only appears while its form is live.`}
+          </DialogDescription>
+        </DialogHeader>
+        {issues.length ? (
+          <ul className="list-disc space-y-1 pl-5 text-sm text-text-secondary">
+            {issues.map((issue) => (
+              <li key={issue}>{issue}</li>
+            ))}
+          </ul>
+        ) : null}
+        <DialogFooter>
+          <Button variant="ghost" onClick={onCancel} disabled={pending}>
+            {issues.length ? "Close" : "Cancel"}
+          </Button>
+          {issues.length ? null : (
+            <Button onClick={onConfirm} disabled={pending}>
+              {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Rocket className="h-4 w-4" />} Publish both
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function PopupEditor({ record, projectId, forms, brand, status, baseUrl, canEdit, onBack, onSave, onDelete }) {
   const [draft, setDraft] = useState(() => toDraft(record));
   const [saving, setSaving] = useState(false);
@@ -254,7 +297,7 @@ function PopupEditor({ record, projectId, forms, brand, status, baseUrl, canEdit
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
   const setDesign = (key) => (value) => setDraft((d) => ({ ...d, design: { ...d.design, [key]: value } }));
   const setTargeting = (patch) => setDraft((d) => ({ ...d, targeting: { ...d.targeting, ...patch } }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record));
+  const dirty = !sameData(draft, toDraft(record));
   const action = STATUS_ACTION[record.status] || STATUS_ACTION.draft;
   const form = forms.find((f) => f.id === draft.formId);
   const formView = useMemo(() => (form ? publicFormView(form) : null), [form]);
@@ -262,26 +305,25 @@ function PopupEditor({ record, projectId, forms, brand, status, baseUrl, canEdit
   const tg = draft.targeting;
 
   const save = async (patch = {}, message) => {
-    if (patch.status === "active" && !draft.formId) {
-      toast.error("Choose a form in Design before activating.");
-      return;
-    }
     setSaving(true);
     const ok = await onSave(record.id, { ...draft, ...patch, name: draft.name.trim() || "Untitled popup" }, message);
     setSaving(false);
     if (ok) setDraft((d) => ({ ...d, name: d.name.trim() || "Untitled popup" }));
+    return ok;
   };
+  const unsaved = useUnsavedChanges(dirty && canEdit, { description: "Your edits to this popup haven't been saved.", onSave: () => save() });
 
   const scriptTag = baseUrl ? `<script src="${baseUrl}/embed/v1.js" data-geiger-popup="${record.id}" async></script>` : "";
   const performance = [
     { label: "Impressions", value: record.impressions ? formatNumber(record.impressions) : "—", icon: Eye, hint: "Times it was shown" },
     { label: "Conversions", value: record.conversions ? formatNumber(record.conversions) : "—", icon: MousePointerClick, hint: "Form submissions from the popup" },
-    { label: "Conversion rate", value: percent(record.conversions, record.impressions), icon: Target, hint: "Conversions per impression" },
+    { label: "Conversion rate", value: statValue(percent(record.conversions, record.impressions)), icon: Target, hint: "Conversions per impression" },
   ];
 
   return (
     <EditorShell
-      back={{ label: "Back", onClick: onBack }}
+      back={{ label: "Back", onClick: () => unsaved.guard(onBack) }}
+      after={unsaved.dialog}
       title={
         <InlineTitleInput
           value={draft.name}
@@ -541,7 +583,7 @@ function PopupEditor({ record, projectId, forms, brand, status, baseUrl, canEdit
             <div className="space-y-5">
               {record.status !== "active" ? <ConfigNotice title="This popup isn't active">The script loads it only while it&apos;s active and its form is live.</ConfigNotice> : null}
               {status && !status.ingestConfigured ? (
-                <ConfigNotice title="Popups can't be served on this deployment">Set SUPABASE_SERVICE_ROLE_KEY on the server.</ConfigNotice>
+                <ConfigNotice title="Popups can't be shown yet">Popups aren&apos;t switched on for this workspace yet.</ConfigNotice>
               ) : null}
               <SectionCard title="Script tag" description="Paste before </body> on every page where it may appear. Targeting decides the rest.">
                 <CopyField value={scriptTag} copyMessage="Script tag copied." />
@@ -573,6 +615,8 @@ export function PopupsScreen() {
   const [creating, setCreating] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [publishRequest, setPublishRequest] = useState(null);
+  const [publishing, setPublishing] = useState(false);
 
   useEffect(() => {
     if (!projectId) return undefined;
@@ -609,7 +653,7 @@ export function PopupsScreen() {
       { label: "Popups", value: formatNumber(popups.length) },
       { label: "Active", value: formatNumber(popups.filter((p) => p.status === "active").length) },
       { label: "Impressions", value: formatNumber(impressions) },
-      { label: "Conversion", value: percent(conversions, impressions) },
+      { label: "Conversion", value: statValue(percent(conversions, impressions)) },
     ];
   }, [popups]);
 
@@ -638,8 +682,22 @@ export function PopupsScreen() {
     return true;
   };
 
+  // Nothing goes live with a form that's missing or not live: ask first, publish the form, then the popup.
   const handleSave = async (id, patch, message = "Popup saved.") => {
     const before = popups.find((p) => p.id === id);
+    const after = { ...before, ...patch };
+    const goingLive = after.status === "active" && (before.status !== "active" || after.formId !== before.formId);
+    if (goingLive) {
+      const form = forms.find((f) => f.id === after.formId);
+      if (!form) {
+        toast.error(after.formId ? "The form this popup shows was deleted. Choose another one in Design." : "Choose a form in Design first.");
+        return false;
+      }
+      if (form.status !== "live") {
+        const published = await new Promise((resolve) => setPublishRequest({ form, resolve }));
+        if (!published) return false;
+      }
+    }
     setPopups((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
     const saved = await updatePopup(id, patch);
     if (!saved) {
@@ -650,6 +708,24 @@ export function PopupsScreen() {
     setPopups((prev) => prev.map((p) => (p.id === id ? saved : p)));
     toast.success(message);
     return true;
+  };
+
+  const answerPublish = (published) => {
+    publishRequest?.resolve(published);
+    setPublishRequest(null);
+  };
+
+  const publishForm = async () => {
+    setPublishing(true);
+    const saved = await updateForm(publishRequest.form.id, { status: "live" });
+    setPublishing(false);
+    if (!saved) {
+      toast.error("Couldn't publish the form, so the popup wasn't changed.");
+      answerPublish(false);
+      return;
+    }
+    setForms((prev) => prev.map((f) => (f.id === saved.id ? saved : f)));
+    answerPublish(true);
   };
 
   const handleDuplicate = async (p) => {
@@ -682,20 +758,26 @@ export function PopupsScreen() {
       return;
     }
     setPopups((prev) => prev.filter((x) => x.id !== p.id));
-    if (recordId === p.id) closeRecord();
+    if (recordId === p.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success(`Deleted "${p.name}".`);
   };
 
-  const deleteDialog = (
-    <DeleteDialog
-      target={deleteTarget}
-      noun="popup"
-      name={deleteTarget?.name}
-      consequence="It stops showing on your site immediately. Its form and contacts are kept."
-      pending={deleting}
-      onCancel={() => setDeleteTarget(null)}
-      onConfirm={handleDelete}
-    />
+  const dialogs = (
+    <>
+      <DeleteDialog
+        target={deleteTarget}
+        noun="popup"
+        name={deleteTarget?.name}
+        consequence="It stops showing on your site immediately. Its form and contacts are kept."
+        pending={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleDelete}
+      />
+      <PublishFormDialog request={publishRequest} pending={publishing} onCancel={() => answerPublish(false)} onConfirm={publishForm} />
+    </>
   );
 
   const open = popups.find((p) => p.id === recordId);
@@ -715,7 +797,7 @@ export function PopupsScreen() {
           onSave={handleSave}
           onDelete={setDeleteTarget}
         />
-        {deleteDialog}
+        {dialogs}
       </>
     );
   }
@@ -763,7 +845,7 @@ export function PopupsScreen() {
               items={[
                 { label: canEdit ? "Edit" : "Open", icon: Pencil, onSelect: () => openRecord(p.id) },
                 canEdit && { label: "Duplicate", icon: Copy, onSelect: () => handleDuplicate(p) },
-                canEdit && { label: action.label, icon: action.icon, onSelect: () => (action.next === "active" && !p.formId ? toast.error("Choose a form first.") : handleSave(p.id, { status: action.next }, action.toast)) },
+                canEdit && { label: action.label, icon: action.icon, onSelect: () => handleSave(p.id, { status: action.next }, action.toast) },
                 { label: "Copy script tag", icon: Code2, onSelect: () => copyText(`<script src="${baseUrl}/embed/v1.js" data-geiger-popup="${p.id}" async></script>`, "Script tag copied.") },
                 canEdit && { separator: true },
                 canEdit && { label: "Delete", icon: Trash2, destructive: true, onSelect: () => setDeleteTarget(p) },
@@ -842,7 +924,7 @@ export function PopupsScreen() {
       )}
 
       <CreatePopupDialog open={createOpen} onOpenChange={setCreateOpen} onCreate={handleCreate} forms={forms} pending={creating} />
-      {deleteDialog}
+      {dialogs}
     </MainScreenWrapper>
   );
 }

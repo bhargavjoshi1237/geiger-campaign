@@ -2,8 +2,9 @@
 (function (w, d) {
   "use strict";
 
-  var VERSION = "1.0.0";
+  var VERSION = "1.1.0";
   var STORAGE_KEY = "geiger_aid";
+  var REFERRAL_KEY = "geiger_ref";
   var MAX_BATCH = 50;
   var FLUSH_MS = 2000;
   var stub = w.geiger;
@@ -68,6 +69,30 @@
     return state.anonymousId;
   }
 
+  // The creator link this visitor came through, kept on this site for as long as the link counts. Nothing is read or
+  // kept before init(), so a site that asks for consent first and then calls init() stays in charge.
+  function referral() {
+    if (!state.key) return null;
+    var saved = null;
+    try {
+      saved = JSON.parse(storageGet(REFERRAL_KEY) || "null");
+      var params = new URLSearchParams(w.location.search);
+      var ref = params.get("gc_ref");
+      var click = params.get("gc_click");
+      if (/^[\w-]{2,40}$/.test(ref || "") && !(saved && saved.ref === ref && saved.click === click)) {
+        var days = Math.min(365, Math.max(1, parseInt(params.get("gc_days"), 10) || 30));
+        saved = { ref: ref, click: click, until: Date.now() + days * 86400000 };
+        storageSet(REFERRAL_KEY, JSON.stringify(saved));
+      }
+    } catch (e) {
+      noop(e);
+    }
+    if (!saved) return null;
+    if (saved.until > Date.now()) return { ref: saved.ref, click: saved.click || undefined };
+    storageSet(REFERRAL_KEY, null);
+    return null;
+  }
+
   // The ingest URL next to wherever this file was loaded from (…/sdk/v1.js -> …/api/public/track).
   function defaultEndpoint() {
     return scriptSrc ? scriptSrc.replace(/\/sdk\/v1(\.min)?\.js(\?.*)?$/, "/api/public/track") : "/api/public/track";
@@ -108,6 +133,8 @@
     event.anonymousId = anonymousId();
     event.timestamp = new Date().toISOString();
     event.messageId = uuid();
+    var from = referral();
+    if (from) event.affiliate = from;
     state.queue.push(event);
     if (!state.key) return;
     if (state.queue.length >= 10) flush(true);
@@ -124,6 +151,7 @@
       state.key = key;
       state.endpoint = opts.endpoint || defaultEndpoint();
       state.debug = Boolean(opts.debug);
+      referral();
       if (opts.autoPage !== false) api.page();
       if (opts.trackHistory !== false && w.history && w.history.pushState) {
         var push = w.history.pushState;
@@ -166,6 +194,7 @@
     reset: function () {
       state.anonymousId = null;
       storageSet(STORAGE_KEY, null);
+      storageSet(REFERRAL_KEY, null);
       writeCookie(STORAGE_KEY, "");
       d.cookie = STORAGE_KEY + "=; Max-Age=0; Path=/";
     },

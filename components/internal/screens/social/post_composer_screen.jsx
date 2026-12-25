@@ -96,11 +96,13 @@ import {
   fromLocalInput,
   toLocalInput,
 } from "./constants";
+import { shown, shownZone } from "@/lib/settings/current_locale";
 
 const LOCKED = new Set(["published", "publishing"]);
 // Meta permission each network's content publishing needs.
 const PUBLISH_SCOPES = { instagram: "instagram_content_publish", facebook: "pages_manage_posts" };
 const PRE_APPROVAL = new Set(["draft", "in_review"]);
+const NEEDS_NEW_APPROVAL = new Set(["approved", "scheduled", "failed"]);
 
 const emptyDraft = () => ({
   id: crypto.randomUUID(),
@@ -356,7 +358,7 @@ function PostComposer({ projectId, recordId, onCreated, onNew }) {
 
   const suggestions = useMemo(() => {
     const network = selected[0]?.network || null;
-    return { network, ...bestTimes(history, { network }) };
+    return { network, ...bestTimes(history, { network, timeZone: shown().timezone }) };
   }, [history, selected]);
 
   const toggleAccount = (account) => {
@@ -383,6 +385,7 @@ function PostComposer({ projectId, recordId, onCreated, onNew }) {
 
   // Writes content, then targets, then the status change — so the worker never sees a due post without its targets.
   const persist = async (statusPatch = null, label = "save") => {
+    const coversApproval = NEEDS_NEW_APPROVAL.has(status) && !canApprove;
     setBusy(label);
     const content = {
       title: draft.title.trim(),
@@ -395,10 +398,9 @@ function PostComposer({ projectId, recordId, onCreated, onNew }) {
     if (!post) {
       saved = await createSocialPost(projectId, { id: draft.id, ...content, status: "draft", scheduledAt: draft.scheduledAt, createdBy: userId, metadata: { hashtagPlacement: draft.hashtagPlacement } });
     } else {
-      const keepStatus = contentChanged && (status === "approved" || status === "scheduled") && !canApprove ? { status: "draft" } : {};
-      saved = await updateSocialPost(post.id, { ...content, ...keepStatus, ...(status === "scheduled" && !canPublish ? {} : { scheduledAt: draft.scheduledAt }) });
-      if (saved) await updateSocialPostMeta(post.id, { hashtagPlacement: draft.hashtagPlacement });
-      if (keepStatus.status) toast.message("Edits to an approved post need a new approval — it's back in draft.");
+      const backToDraft = contentChanged && coversApproval ? { status: "draft" } : {};
+      saved = await updateSocialPost(post.id, { ...content, ...backToDraft, ...(status === "scheduled" && !canPublish ? {} : { scheduledAt: draft.scheduledAt }) });
+      if (saved && !(await updateSocialPostMeta(post.id, { hashtagPlacement: draft.hashtagPlacement }))) saved = null;
     }
     if (!saved) {
       setBusy(null);
@@ -419,7 +421,16 @@ function PostComposer({ projectId, recordId, onCreated, onNew }) {
       return null;
     }
     let final = saved;
-    if (statusPatch) {
+    let stopped = false;
+    if (coversApproval) {
+      // The database decides whether the edit needs a new approval; approving, scheduling and publishing wait for it.
+      final = (await getSocialPost(projectId, saved.id)) || saved;
+      if (final.status === "draft") {
+        stopped = true;
+        toast.message("Saved. Edits to an approved post need a new approval, so it's back in draft.");
+      }
+    }
+    if (statusPatch && !stopped) {
       final = await updateSocialPost(saved.id, statusPatch);
       if (!final) {
         setBusy(null);
@@ -434,7 +445,7 @@ function PostComposer({ projectId, recordId, onCreated, onNew }) {
     setBaseline(contentKey(nextDraft));
     setBusy(null);
     if (!post) onCreated(final.id);
-    return final;
+    return stopped ? null : final;
   };
 
   const historyWith = (entry, extra = {}) => {
@@ -524,6 +535,7 @@ function PostComposer({ projectId, recordId, onCreated, onNew }) {
     const pending = results.filter((r) => r.status === "publishing");
     if (failed.length) toast.error(`${failed.length} of ${results.length} account${results.length === 1 ? "" : "s"} failed: ${failed[0].error}`);
     else if (pending.length) toast.success("Publishing — Instagram is still processing the video. It finishes in the background.");
+    else if (res.data?.status === "publishing") toast.success("Publishing. The remaining accounts follow within a few minutes.");
     else toast.success("Published.");
   };
 
@@ -540,12 +552,13 @@ function PostComposer({ projectId, recordId, onCreated, onNew }) {
 
   const deleteSet = async (s) => {
     setSets((list) => list.filter((x) => x.id !== s.id));
-    if (draft.hashtagSetId === s.id) set("hashtagSetId")(null);
     const ok = await softDeleteHashtagSet(s.id);
     if (!ok) {
       setSets((list) => [...list, s]);
-      toast.error("Couldn't delete the set.");
+      toast.error("Couldn't delete the set. An approved or scheduled post may still use it.");
+      return;
     }
+    if (draft.hashtagSetId === s.id) set("hashtagSetId")(null);
   };
 
   if (loading || accountsLoading) {
@@ -781,7 +794,7 @@ function PostComposer({ projectId, recordId, onCreated, onNew }) {
                     const count = charCount(t.text);
                     return (
                       <span key={t.connectionId} className={cn("inline-flex items-center gap-1 text-xs tabular-nums", count > limit ? "text-red-600 dark:text-red-400" : "text-text-secondary")}>
-                        <NetworkIcon network={t.network} className="h-3 w-3" /> {count.toLocaleString("en-US")} / {limit.toLocaleString("en-US")}
+                        <NetworkIcon network={t.network} className="h-3 w-3" /> {shown().number(count)} / {shown().number(limit)}
                       </span>
                     );
                   })}
@@ -878,7 +891,7 @@ function PostComposer({ projectId, recordId, onCreated, onNew }) {
                 />
                 {mode === "schedule" ? (
                   <>
-                    <Field label="Publish at" htmlFor="pc-when" hint={draft.scheduledAt ? `${formatDateTime(draft.scheduledAt)} · ${formatRelative(draft.scheduledAt)}` : "Your local time."}>
+                    <Field label="Publish at" htmlFor="pc-when" hint={draft.scheduledAt ? `${formatDateTime(draft.scheduledAt)} · ${formatRelative(draft.scheduledAt)}` : `Workspace time zone: ${shownZone()}.`}>
                       <Input
                         id="pc-when"
                         type="datetime-local"

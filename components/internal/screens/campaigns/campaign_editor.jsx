@@ -24,12 +24,6 @@ import {
   ActionMenu,
   Badge,
   Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   InlineTitleInput,
   StatusPill,
 } from "@geiger/ui";
@@ -38,10 +32,13 @@ import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { getCampaign, updateCampaign, updateCampaignMeta } from "@/lib/supabase/campaigns";
 import { createApprovalRequest } from "@/lib/supabase/approvals";
 import { listEmailTemplates, markEmailTemplateUsed } from "@/lib/supabase/email_templates";
+import { listMessageTemplates } from "@/lib/supabase/message_templates";
+import { getSendTimeSettings } from "@/lib/supabase/send_time_settings";
 import { getUser } from "@/lib/supabase/user";
-import { cancelCampaign, sendCampaign } from "@/lib/campaigns/api";
+import { cancelCampaign, pauseCampaign, resumeCampaign, sendCampaign } from "@/lib/campaigns/api";
 import { normalizeAb } from "@/lib/campaigns/ab";
 import { campaignFingerprint } from "@/lib/campaigns/fingerprint";
+import { defaultStrategy } from "@/lib/campaigns/schedule_rules";
 import { emptyDocument } from "@/lib/email/blocks";
 import { useBuilderResources } from "./builder/use_builder_resources";
 import { AbSection } from "./editor/ab_section";
@@ -50,6 +47,7 @@ import { ContentSection } from "./editor/content_section";
 import { InboxSection } from "./editor/inbox_section";
 import { ResultsSection } from "./editor/results_section";
 import { ReviewSection } from "./editor/review_section";
+import { saveFields } from "./editor/save_fields";
 import { ScheduleSection, resolveSchedule } from "./editor/schedule_section";
 import { SendTestDialog } from "./editor/send_test_dialog";
 import { useAudienceOptions, useCampaignApproval, useMemberNames, useRecipientEstimate } from "./editor/use_campaign_support";
@@ -63,12 +61,14 @@ import {
   formatDateTime,
   formatNumber,
 } from "./constants";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
+import { sameData } from "@/lib/workspace/same_data";
 
 const NAV = [
-  { key: "results", label: "Results", icon: BarChart3, desc: "Delivery and engagement, from the send log and tracked events.", showIf: (s) => s.reportable },
+  { key: "results", label: "Results", icon: BarChart3, desc: "What went out, what didn't, and what people did with it.", showIf: (s) => s.reportable },
   { key: "content", label: "Content", icon: Mail, desc: "What recipients receive. Merge tags like {{first_name|there}} personalize it." },
   { key: "audience", label: "Audience", icon: Users, desc: "Who receives the campaign and who's left out." },
-  { key: "inbox", label: "Sender and subject", icon: AtSign, desc: "How the campaign appears in the inbox.", showIf: (s) => s.isEmail },
+  { key: "inbox", label: "Sender and subject", icon: AtSign, desc: "Who it's from, where replies go, and what people see in their inbox.", showIf: (s) => s.isEmail },
   { key: "details", label: "Details", icon: AtSign, desc: "Internal notes for your team.", showIf: (s) => !s.isEmail },
   { key: "schedule", label: "Schedule", icon: CalendarClock, desc: "When it goes out: now, at a set time, in each contact's time zone, or at their best time." },
   { key: "ab", label: "A/B testing", icon: FlaskConical, desc: "Test two subject lines or designs, then send the winner.", showIf: (s) => s.isEmail },
@@ -85,18 +85,17 @@ function toDraft(c) {
     subject: c.subject || "",
     preheader: c.preheader || "",
     fromName: c.fromName || "",
-    fromEmail: c.fromEmail || "",
-    replyTo: c.replyTo || "",
+    // Older campaigns kept the customer's own address as the from address.
+    replyTo: c.replyTo || c.fromEmail || "",
     content: c.content && Object.keys(c.content).length ? c.content : c.channel === "email" ? emptyDocument() : { body: "" },
     templateId: c.templateId || null,
     audience: { listIds: [], segmentIds: [], excludeListIds: [], excludeSegmentIds: [], ...(c.audience || {}) },
-    sendStrategy: { mode: "now", ...(c.sendStrategy || {}) },
+    sendStrategy: c.sendStrategy || {},
     scheduledAt: c.scheduledAt || null,
     ab: normalizeAb(c.ab),
   };
 }
 
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete, onDuplicate }) {
   const { can } = useRbac();
@@ -107,8 +106,9 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(null);
   const [testOpen, setTestOpen] = useState(false);
-  const [leaveOpen, setLeaveOpen] = useState(false);
   const [templates, setTemplates] = useState([]);
+  const [messageTemplates, setMessageTemplates] = useState(null);
+  const [sendTime, setSendTime] = useState({ loaded: false, settings: null });
   const [userEmail, setUserEmail] = useState("");
 
   const resources = useBuilderResources(projectId);
@@ -120,11 +120,13 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
   useEffect(() => {
     let alive = true;
     listEmailTemplates(projectId).then((rows) => alive && setTemplates(rows ?? []));
+    if (campaign.channel === "whatsapp") listMessageTemplates(projectId).then((rows) => alive && setMessageTemplates(rows ?? []));
+    getSendTimeSettings(projectId).then((settings) => alive && setSendTime({ loaded: true, settings }));
     getUser().then((u) => alive && setUserEmail(u?.email || ""));
     return () => {
       alive = false;
     };
-  }, [projectId]);
+  }, [projectId, campaign.channel]);
 
   const canEdit = can("campaign.campaign.edit");
   const canSend = can("campaign.campaign.send");
@@ -132,11 +134,14 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
   const status = saved.status;
   const isEmail = saved.channel === "email";
   const readOnly = !canEdit || !EDITABLE_STATUSES.has(status);
-  const dirty = !same(draft, baseline);
+  const dirty = !sameData(draft, baseline);
   const channelMeta = CHANNEL_MAP[saved.channel] || CHANNEL_MAP.email;
   const typeMeta = TYPE_MAP[saved.type] || TYPE_MAP.regular;
 
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
+  // Until someone picks a timing, the campaign follows the workspace's send-time defaults.
+  const timing = (strategy) => (strategy?.mode ? strategy : { ...strategy, ...defaultStrategy(sendTime.settings) });
+  const review = { ...saved, sendStrategy: timing(saved.sendStrategy) };
 
   const sync = (updated) => {
     setSaved(updated);
@@ -146,28 +151,18 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
 
   const refetch = async () => {
     const fresh = await getCampaign(projectId, saved.id);
-    if (fresh) sync(fresh);
+    if (!fresh) return null;
+    setSaved(fresh);
+    // Edits made in the meantime stay.
+    setDraft((d) => (sameData(d, baseline) ? toDraft(fresh) : d));
+    onSaved?.(fresh);
     return fresh;
   };
 
   const save = async () => {
     if (!dirty) return saved;
     setSaving(true);
-    const fields = {
-      name: draft.name.trim() || "Untitled campaign",
-      subject: draft.subject,
-      preheader: draft.preheader,
-      fromName: draft.fromName,
-      fromEmail: draft.fromEmail,
-      replyTo: draft.replyTo,
-      content: draft.content,
-      templateId: draft.templateId,
-      audience: draft.audience,
-      sendStrategy: draft.sendStrategy,
-      scheduledAt: draft.sendStrategy.mode === "scheduled" ? draft.scheduledAt : null,
-      ab: draft.ab,
-    };
-    if (saved.type !== "automated") fields.type = draft.ab.enabled ? "ab_test" : "regular";
+    const fields = saveFields({ saved, draft, baseline });
     // Editing reviewed content pulls the campaign back to draft so it gets a fresh review.
     const reviewed = approval.latest?.fingerprint;
     if ((status === "in_review" || status === "approved") && reviewed && campaignFingerprint({ ...saved, ...fields }) !== reviewed) {
@@ -191,8 +186,15 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
     return result;
   };
 
+  const openTab = async (tab) => {
+    if (dirty && !(await save())) return;
+    forgetUnsaved();
+    url.setTab(tab);
+  };
+
   const openBuilder = async (variant) => {
     if (dirty && !(await save())) return;
+    forgetUnsaved();
     url.openRecordInTab(variant ? `${saved.id}~${variant}` : saved.id, "Email Builder");
   };
 
@@ -211,7 +213,7 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
 
   const send = async () => {
     setBusy("send");
-    const plan = resolveSchedule(saved.sendStrategy, saved.scheduledAt);
+    const plan = resolveSchedule(review.sendStrategy, saved.scheduledAt);
     const res = await sendCampaign(projectId, saved.id, plan);
     setBusy(null);
     if (!res.ok) {
@@ -219,7 +221,7 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
       return;
     }
     const n = res.data?.recipients;
-    toast.success(plan.mode === "now" ? `Sending to ${formatNumber(n)} recipients.` : `Scheduled for ${formatDateTime(res.data?.scheduledAt || plan.scheduledAt)}.`);
+    toast.success(res.data?.status === "scheduled" ? `Scheduled for ${formatDateTime(res.data.scheduledAt)}.` : `Sending to ${formatNumber(n)} ${n === 1 ? "recipient" : "recipients"}.`);
     const fresh = await refetch();
     if (fresh && REPORTABLE_STATUSES.has(fresh.status)) url.setSection("results");
   };
@@ -239,7 +241,7 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
         channel: saved.channel,
         subject: saved.subject,
         recipients: estimate.data?.recipients ?? null,
-        scheduledAt: resolveSchedule(saved.sendStrategy, saved.scheduledAt).scheduledAt,
+        scheduledAt: resolveSchedule(review.sendStrategy, saved.scheduledAt).scheduledAt,
       },
     });
     if (!request) {
@@ -263,32 +265,26 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
       toast.error(res.error || "Couldn't cancel the send.");
       return;
     }
-    toast.success("Send cancelled. The campaign is back to editable.");
+    toast.success(res.data?.status === "draft" ? "Taken off the schedule. It's a draft again." : "Cancelled. Nobody else will get it.");
     refetch();
   };
 
   const pause = async () => {
     setBusy("pause");
-    const updated = await updateCampaign(saved.id, { status: "paused" });
+    const res = await pauseCampaign(projectId, saved.id);
+    if (res.ok) toast.success("Paused. Nobody else gets it until you resume.");
+    else toast.error(res.error || "Couldn't pause the campaign.");
+    await refetch();
     setBusy(null);
-    if (!updated) {
-      toast.error("Couldn't pause the campaign.");
-      return;
-    }
-    sync(updated);
-    toast.success("Paused. Remaining recipients won't receive it until you resume.");
   };
 
   const resume = async () => {
     setBusy("resume");
-    const res = await sendCampaign(projectId, saved.id, { mode: "now", strategy: { mode: "now" } });
+    const res = await resumeCampaign(projectId, saved.id);
+    if (res.ok) toast.success("Resumed for the remaining recipients.");
+    else toast.error(res.error || "Couldn't resume the campaign.");
+    await refetch();
     setBusy(null);
-    if (!res.ok) {
-      toast.error(res.error || "Couldn't resume the campaign.");
-      return;
-    }
-    toast.success("Resumed.");
-    refetch();
   };
 
   const spin = (key, Icon) => (busy === key ? <Loader2 className="h-4 w-4 animate-spin" /> : <Icon className="h-4 w-4" />);
@@ -346,7 +342,10 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
   return (
     <>
       <EditorShell
-        back={{ label: "Back", onClick: () => (dirty ? setLeaveOpen(true) : onBack()) }}
+        back={{ label: "Back", onClick: onBack }}
+        dirty={dirty}
+        unsavedDescription="Your edits to this campaign haven't been saved."
+        onSave={save}
         title={
           <InlineTitleInput
             value={draft.name}
@@ -394,7 +393,7 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
       >
         {({ active }) => (
           <>
-            {active === "results" ? <ResultsSection projectId={projectId} campaign={saved} /> : null}
+            {active === "results" ? <ResultsSection projectId={projectId} campaign={saved} canSend={canSend} onChanged={refetch} /> : null}
             {active === "content" ? (
               <ContentSection
                 draft={draft}
@@ -405,24 +404,25 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
                 readOnly={readOnly}
                 brand={resources.brand}
                 templates={templates}
+                messageTemplates={messageTemplates}
                 onOpenBuilder={() => openBuilder()}
               />
             ) : null}
             {active === "audience" ? (
-              <AudienceSection audience={draft.audience} setAudience={set("audience")} options={audienceOptions} estimate={estimate} dirty={!same(draft.audience, baseline.audience)} readOnly={readOnly} />
+              <AudienceSection audience={draft.audience} setAudience={set("audience")} options={audienceOptions} estimate={estimate} dirty={!sameData(draft.audience, baseline.audience)} readOnly={readOnly} />
             ) : null}
-            {active === "inbox" || active === "details" ? <InboxSection draft={draft} set={set} groups={resources.groups} readOnly={readOnly} noteReadOnly={!canEdit} isEmail={isEmail && active === "inbox"} /> : null}
+            {active === "inbox" || active === "details" ? <InboxSection draft={draft} set={set} groups={resources.groups} readOnly={readOnly} noteReadOnly={!canEdit} isEmail={isEmail && active === "inbox"} inherited={estimate.data?.sender?.inherited} /> : null}
             {active === "schedule" ? (
-              <ScheduleSection strategy={draft.sendStrategy} scheduledAt={draft.scheduledAt} setStrategy={set("sendStrategy")} setScheduledAt={set("scheduledAt")} readOnly={readOnly} />
+              <ScheduleSection strategy={timing(draft.sendStrategy)} fromDefault={!draft.sendStrategy.mode && Boolean(sendTime.settings?.enabled)} scheduledAt={draft.scheduledAt} setStrategy={set("sendStrategy")} setScheduledAt={set("scheduledAt")} readOnly={readOnly} />
             ) : null}
             {active === "ab" ? (
               <AbSection ab={draft.ab} setAb={set("ab")} draft={draft} groups={resources.groups} readOnly={readOnly} onEditVariantContent={() => openBuilder("b")} />
             ) : null}
             {active === "review" ? (
               <ReviewSection
-                campaign={saved}
+                campaign={review}
                 dirty={dirty}
-                estimate={estimate}
+                estimate={{ ...estimate, loading: estimate.loading || !sendTime.loaded }}
                 approval={approval}
                 nameOf={nameOf}
                 canSend={canSend}
@@ -432,6 +432,7 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
                 submitting={busy === "review"}
                 onSave={save}
                 onNavigate={(key) => url.setSection(key)}
+                onOpenTab={openTab}
                 onSend={send}
                 onSubmitReview={submitReview}
                 onSendTest={() => setTestOpen(true)}
@@ -449,38 +450,6 @@ export function CampaignEditor({ campaign, projectId, onBack, onSaved, onDelete,
         defaultTo={userEmail}
         beforeSend={async () => (dirty ? !!(await save()) : true)}
       />
-
-      <Dialog open={leaveOpen} onOpenChange={setLeaveOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Discard unsaved changes?</DialogTitle>
-            <DialogDescription>Your edits to this campaign haven&apos;t been saved.</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setLeaveOpen(false)}>Keep editing</Button>
-            <Button
-              variant="outline"
-              className={OUTLINE_BUTTON}
-              onClick={() => {
-                setLeaveOpen(false);
-                onBack();
-              }}
-            >
-              Discard
-            </Button>
-            <Button
-              onClick={async () => {
-                if (await save()) {
-                  setLeaveOpen(false);
-                  onBack();
-                }
-              }}
-            >
-              Save and leave
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </>
   );
 }

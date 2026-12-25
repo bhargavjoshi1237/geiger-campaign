@@ -174,7 +174,7 @@ export function ContactImportDialog({ open, onOpenChange, projectId, catalog, on
   const runImport = async () => {
     const { records, merged } = buildRecords(s.rows, s.mapping, catalog.customFields);
     patch({ step: "importing", progress: 0 });
-    const totals = { received: records.length, created: 0, updated: 0, skipped: merged, invalid: 0, memberships: 0, consents: 0, errors: [] };
+    const totals = { received: records.length, created: 0, updated: 0, skipped: merged, invalid: 0, memberships: 0, consents: 0, optedOut: 0, errors: [] };
     const options = {
       fileName: s.fileName,
       tags: s.tags,
@@ -194,7 +194,7 @@ export function ContactImportDialog({ open, onOpenChange, projectId, catalog, on
         if (totals.created || totals.updated) onImported?.();
         return;
       }
-      for (const k of ["created", "updated", "skipped", "invalid", "memberships", "consents"]) totals[k] += Number(res.data?.[k]) || 0;
+      for (const k of ["created", "updated", "skipped", "invalid", "memberships", "consents", "optedOut"]) totals[k] += Number(res.data?.[k]) || 0;
       totals.errors.push(...(res.data?.errors || []));
       patch({ progress: Math.round(((i + CHUNK) / records.length) * 100) });
     }
@@ -397,6 +397,11 @@ export function ContactImportDialog({ open, onOpenChange, projectId, catalog, on
                 </div>
               ))}
             </dl>
+            {s.result.optedOut ? (
+              <p className="text-xs text-text-secondary">
+                {plural(s.result.optedOut, "person", "people")} opted out earlier, so no new consent was recorded for the channels they left.
+              </p>
+            ) : null}
             {s.result.errors?.length ? (
               <div className="max-h-40 overflow-y-auto rounded-lg border border-border bg-surface-card p-3 text-xs text-text-secondary">
                 {s.result.errors.slice(0, 50).map((e) => <p key={e}>{e}</p>)}

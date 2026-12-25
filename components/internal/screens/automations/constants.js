@@ -38,6 +38,7 @@ import {
   ListChecks,
   Route,
 } from "lucide-react";
+import { shown } from "@/lib/settings/current_locale";
 
 // Lookups, icons and formatters for the Automations screens (config only — never row data).
 
@@ -169,30 +170,28 @@ export const OUTLINE_BUTTON = "border-border bg-transparent text-muted-foregroun
 export const DESTRUCTIVE_ICON_BUTTON =
   "text-red-600 hover:bg-red-500/10 hover:text-red-600 dark:text-red-400 dark:hover:text-red-400";
 
-const NUMBER = new Intl.NumberFormat("en-US");
-
 export function formatNumber(n) {
-  return NUMBER.format(Number(n) || 0);
+  return shown().number(n);
 }
 
 // 0.284 -> "28.4%"; null -> "—".
 export function formatPercent(ratio, digits = 1) {
   if (ratio == null || Number.isNaN(Number(ratio))) return "—";
-  return `${(Number(ratio) * 100).toFixed(digits).replace(/\.0$/, "")}%`;
+  return shown().percent(Number(ratio) * 100, digits);
 }
 
 export function formatDateTime(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return shown().date(d, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 export function formatDate(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return shown().date(d);
 }
 
 // "3m ago", "in 2h", "Mar 4".
@@ -207,7 +206,7 @@ export function formatRelative(iso, now = Date.now()) {
   if (abs < 3_600_000) return fmt(Math.round(abs / 60_000), "m");
   if (abs < 86_400_000) return fmt(Math.round(abs / 3_600_000), "h");
   if (abs < 7 * 86_400_000) return fmt(Math.round(abs / 86_400_000), "d");
-  return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return shown().date(iso, { month: "short", day: "numeric" });
 }
 
 // Readable label for a step-log action ("email.sent" -> "Email sent").

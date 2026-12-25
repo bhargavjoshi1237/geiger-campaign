@@ -27,6 +27,7 @@ import { getUser } from "@/lib/supabase/user";
 import { createSavedReply, softDeleteSavedReply, updateSavedReply } from "@/lib/supabase/saved_replies";
 import { formatListTime } from "@/lib/inbox/format";
 import { CHANNEL_OPTIONS, channelMeta } from "./constants";
+import { shown } from "@/lib/settings/current_locale";
 
 // Saved replies: canned answers with merge tags, offered per channel and inserted by /shortcut.
 
@@ -180,7 +181,7 @@ export function SavedRepliesManager({ projectId, replies, setReplies, canEdit, n
           <span className="text-sm text-text-secondary">All channels</span>
         ),
     },
-    { key: "usage", header: "Used", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => r.usageCount.toLocaleString("en-US") },
+    { key: "usage", header: "Used", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => shown().number(r.usageCount) },
     { key: "last", header: "Last used", className: "text-muted-foreground whitespace-nowrap", render: (r) => (r.lastUsedAt ? formatListTime(r.lastUsedAt, now) : "Never") },
     {
       key: "actions",

@@ -11,9 +11,9 @@ import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
-import { listContacts } from "@/lib/supabase/contacts";
+import { listContactsByIds } from "@/lib/supabase/contacts";
 import { listLists } from "@/lib/supabase/lists";
-import { listTrackedEvents } from "@/lib/supabase/tracked_events";
+import { countTrackedEvents, listTrackedEvents } from "@/lib/supabase/tracked_events";
 import { createAutomation, getAutomationCursor, listAutomations, listRecentEnrollments } from "@/lib/supabase/automations";
 import { emptyGraph } from "@/lib/automations/graph";
 import { CATALOG_EVENT_NAMES, TRIGGER_CATALOG, TRIGGER_CATEGORIES, defaultTrigger, triggerCatalogEntry } from "@/lib/automations/triggers";
@@ -31,6 +31,7 @@ import {
   StatusPill,
 } from "@geiger/ui";
 import { AUTOMATION_STATUS_MAP, KIND_COPY, OUTLINE_BUTTON, TRIGGER_ICONS, formatNumber, formatRelative } from "./constants";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const DAY = 86_400_000;
 
@@ -65,6 +66,9 @@ const MATCHING_COPY = {
     "Scanned hourly. Subscribed contacts with no tracked activity for the configured number of days enter once per quiet spell; new activity resets it.",
   manual: () => "Never fires on its own. Contacts enter through Test in the editor or through the API.",
 };
+
+const EVENT_SAMPLE = 2000;
+const ACTIVITY_ROWS = 500;
 
 // Which trigger row an automation starts from: its catalog key, or `event:<name>` for custom events.
 function rowIdFor(trigger) {
@@ -132,18 +136,42 @@ function TriggerOverview({ row, cursor, loadedAt }) {
   );
 }
 
-function TriggerActivity({ row, events, enrollments, automations, contactsById, listNames, loadedAt }) {
+function TriggerActivity({ projectId, row, since, enrollments, automations, listNames, loadedAt }) {
   const scheduled = row.type !== "event";
+  const [events, setEvents] = useState(null);
+  useEffect(() => {
+    if (scheduled || !row.event) return undefined;
+    let alive = true;
+    listTrackedEvents(projectId, { name: row.event, since, limit: ACTIVITY_ROWS }).then((rows) => alive && setEvents(rows ?? []));
+    return () => {
+      alive = false;
+    };
+  }, [projectId, row.event, scheduled, since]);
   const automationNames = useMemo(() => new Map(automations.map((a) => [a.id, a.name])), [automations]);
-  const items = scheduled ? enrollments : events;
+  const items = scheduled ? enrollments : events ?? [];
   const pager = usePagination(items, { pageSize: 10, resetKey: row.id });
 
+  // Only the people on the visible page are looked up.
+  const [contacts, setContacts] = useState({});
+  const pageIds = [...new Set(pager.pageItems.map((i) => i.contactId).filter(Boolean))].join(",");
+  useEffect(() => {
+    if (!pageIds) return undefined;
+    let alive = true;
+    const ids = pageIds.split(",");
+    listContactsByIds(projectId, ids).then((rows) => {
+      if (alive) setContacts((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, null])), ...Object.fromEntries((rows ?? []).map((c) => [c.id, c])) }));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [projectId, pageIds]);
+
   const contactCell = (contactId) => {
-    const c = contactId ? contactsById.get(contactId) : null;
+    const c = contacts[contactId];
     if (!contactId) return <span className="text-sm text-text-tertiary">Anonymous visitor</span>;
     return (
       <div className="flex min-w-0 flex-col">
-        <span className="truncate font-medium text-foreground">{c?.name || "Unknown contact"}</span>
+        <span className="truncate font-medium text-foreground">{c ? c.name : c === null ? "Deleted contact" : "…"}</span>
         {c?.email ? <span className="truncate text-xs text-text-secondary">{c.email}</span> : null}
       </div>
     );
@@ -165,6 +193,14 @@ function TriggerActivity({ row, events, enrollments, automations, contactsById, 
     { key: "automation", header: "Automation", className: "text-muted-foreground", render: (e) => automationNames.get(e.automationId) || "Deleted automation" },
     { key: "when", header: "Entered", className: "whitespace-nowrap tabular-nums text-muted-foreground", render: (e) => formatRelative(e.enteredAt, loadedAt) },
   ];
+
+  if (!scheduled && row.event && !events) {
+    return (
+      <div className="flex items-center justify-center rounded-xl border border-border bg-surface-subtle px-6 py-16">
+        <LogoLoading size={40} aria-label="Loading activity" />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -189,6 +225,9 @@ function TriggerActivity({ row, events, enrollments, automations, contactsById, 
         }
       />
       <ListPagination {...pager} itemLabel={scheduled ? "enrollments" : "events"} />
+      {!scheduled && row.eventCount > items.length && items.length >= ACTIVITY_ROWS ? (
+        <p className="text-xs text-text-tertiary">Showing the latest {formatNumber(ACTIVITY_ROWS)} of {formatNumber(row.eventCount)} events.</p>
+      ) : null}
     </div>
   );
 }
@@ -235,7 +274,7 @@ function TriggerAutomations({ automations, onOpen, onUse, canEdit, creating }) {
   );
 }
 
-function TriggerDetail({ row, data, onBack, onOpenAutomation, onUse, canEdit, creating }) {
+function TriggerDetail({ projectId, row, data, onBack, onOpenAutomation, onUse, canEdit, creating }) {
   const Icon = (row.custom ? Code : TRIGGER_ICONS[row.key]) || MousePointerClick;
   const usedIn = row.automations.length;
   return (
@@ -253,7 +292,7 @@ function TriggerDetail({ row, data, onBack, onOpenAutomation, onUse, canEdit, cr
         <>
           <Badge variant={CATEGORY_TONE[row.category]}>{row.category}</Badge>
           <span className="text-xs text-text-tertiary">Used in {automationsLabel(usedIn)}</span>
-          {row.type === "event" ? <span className="text-xs text-text-tertiary">· {formatNumber(row.events.length)} events in 30 days</span> : null}
+          {row.type === "event" ? <span className="text-xs text-text-tertiary">· {formatNumber(row.eventCount)} {row.eventCount === 1 ? "event" : "events"} in 30 days</span> : null}
         </>
       }
       actions={
@@ -271,11 +310,11 @@ function TriggerDetail({ row, data, onBack, onOpenAutomation, onUse, canEdit, cr
           {active === "overview" ? <TriggerOverview row={row} cursor={data.cursor} loadedAt={data.loadedAt} /> : null}
           {active === "activity" ? (
             <TriggerActivity
+              projectId={projectId}
               row={row}
-              events={row.events}
+              since={data.since}
               enrollments={row.enrollments}
               automations={data.automations}
-              contactsById={data.contactsById}
               listNames={data.listNames}
               loadedAt={data.loadedAt}
             />
@@ -289,7 +328,18 @@ function TriggerDetail({ row, data, onBack, onOpenAutomation, onUse, canEdit, cr
   );
 }
 
-const EMPTY_DATA = { automations: [], events: [], enrollments: [], contacts: [], lists: [], cursor: null, loadedAt: 0 };
+// Exact 30-day totals per event name, for when there are more events than the loaded sample: { [name]: { count, lastSeen } }.
+async function exactEventTotals(projectId, since, names) {
+  const totals = await Promise.all(
+    names.map(async (name) => {
+      const [count, latest] = await Promise.all([countTrackedEvents(projectId, { name, since }), listTrackedEvents(projectId, { name, since, limit: 1 })]);
+      return [name, { count, lastSeen: latest?.[0]?.occurredAt ?? null }];
+    }),
+  );
+  return Object.fromEntries(totals.filter(([, t]) => t.count !== null));
+}
+
+const EMPTY_DATA = { automations: [], events: [], enrollments: [], lists: [], cursor: null, eventTotal: 0, eventTotals: {}, since: null, loadedAt: 0 };
 
 export function TriggersScreen() {
   const { projectId } = useProject();
@@ -307,21 +357,29 @@ export function TriggersScreen() {
     const since = new Date(Date.now() - 30 * DAY).toISOString();
     Promise.all([
       listAutomations(projectId),
-      listTrackedEvents(projectId, { since, limit: 2000 }),
+      listTrackedEvents(projectId, { since, limit: EVENT_SAMPLE }),
       listRecentEnrollments(projectId, { since }),
       getAutomationCursor(projectId),
-      listContacts(projectId, { limit: 1000 }),
       listLists(projectId),
-    ]).then(([automations, events, enrollments, cursor, contacts, lists]) => {
+    ]).then(async ([automations, events, enrollments, cursor, lists]) => {
+      let eventTotal = events?.length ?? 0;
+      let eventTotals = {};
+      if (eventTotal >= EVENT_SAMPLE) {
+        const names = new Set([...CATALOG_EVENT_NAMES, ...events.map((e) => e.name)]);
+        for (const a of automations ?? []) if (a.trigger?.event) names.add(a.trigger.event);
+        [eventTotal, eventTotals] = await Promise.all([countTrackedEvents(projectId, { since }), exactEventTotals(projectId, since, [...names].filter(Boolean))]);
+      }
       if (!alive) return;
       if (automations === null || events === null) toast.error("Couldn't load trigger activity.");
       setRaw({
         automations: automations ?? [],
         events: events ?? [],
         enrollments: (enrollments ?? []).filter((e) => !e.test),
-        contacts: contacts ?? [],
         lists: lists ?? [],
         cursor,
+        eventTotal: eventTotal ?? events?.length ?? 0,
+        eventTotals,
+        since,
         loadedAt: Date.now(),
       });
       setLoading(false);
@@ -335,7 +393,6 @@ export function TriggersScreen() {
   const data = useMemo(
     () => ({
       ...raw,
-      contactsById: new Map(raw.contacts.map((c) => [c.id, c])),
       listNames: new Map(raw.lists.map((l) => [l.id, l.name])),
     }),
     [raw],
@@ -374,7 +431,9 @@ export function TriggersScreen() {
       const ids = new Set(automations.map((a) => a.id));
       const events = r.type === "event" && r.event ? raw.events.filter((e) => e.name === r.event) : [];
       const enrollments = raw.enrollments.filter((e) => ids.has(e.automationId));
-      return { ...r, automations, events, enrollments, lastSeen: events[0]?.occurredAt ?? (r.type !== "event" ? enrollments[0]?.enteredAt : null) ?? null };
+      const exact = raw.eventTotals[r.event];
+      const lastSeen = exact?.lastSeen ?? events[0]?.occurredAt ?? (r.type !== "event" ? enrollments[0]?.enteredAt : null) ?? null;
+      return { ...r, automations, eventCount: exact?.count ?? events.length, enrollments, lastSeen };
     });
   }, [raw]);
 
@@ -393,11 +452,11 @@ export function TriggersScreen() {
     const eventTypes = new Set(raw.events.map((e) => e.name)).size;
     return [
       { label: "Triggers in use", value: formatNumber(inUse), footer: `${listening} active ${listening === 1 ? "automation" : "automations"} listening` },
-      { label: "Events (30 days)", value: raw.events.length >= 2000 ? "2,000+" : formatNumber(raw.events.length), footer: `Across ${eventTypes} event ${eventTypes === 1 ? "type" : "types"}` },
+      { label: "Events (30 days)", value: formatNumber(raw.eventTotal), footer: `Across ${eventTypes} event ${eventTypes === 1 ? "type" : "types"}` },
       { label: "Enrollments (30 days)", value: formatNumber(raw.enrollments.length), footer: "Contacts that entered an automation" },
       {
         label: "Last processed",
-        value: raw.cursor?.lastEventAt ? formatRelative(raw.cursor.lastEventAt, raw.loadedAt) : "Not yet",
+        value: raw.cursor?.lastEventAt ? statValue(formatRelative(raw.cursor.lastEventAt, raw.loadedAt)) : statValue("Not yet"),
         footer: raw.cursor ? "Newest event the scheduler matched" : "The scheduler hasn't run yet",
       },
     ];
@@ -433,6 +492,7 @@ export function TriggersScreen() {
     return (
       <TriggerDetail
         key={open.id}
+        projectId={projectId}
         row={open}
         data={data}
         onBack={closeRecord}
@@ -477,7 +537,7 @@ export function TriggersScreen() {
       key: "events",
       header: "Events (30d)",
       className: "tabular-nums text-muted-foreground",
-      render: (r) => (r.type === "event" ? formatNumber(r.events.length) : <span className="text-text-tertiary">—</span>),
+      render: (r) => (r.type === "event" ? formatNumber(r.eventCount) : <span className="text-text-tertiary">—</span>),
     },
     { key: "enrollments", header: "Enrollments (30d)", className: "tabular-nums text-muted-foreground", render: (r) => formatNumber(r.enrollments.length) },
     { key: "lastSeen", header: "Last seen", className: "whitespace-nowrap tabular-nums text-muted-foreground", render: (r) => formatRelative(r.lastSeen, raw.loadedAt) },

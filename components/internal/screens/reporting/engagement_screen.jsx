@@ -21,10 +21,11 @@ import {
   summarize,
   topLinks,
 } from "@/lib/reporting/aggregate";
-import { formatNumber, formatPercent, hourLabel } from "@/lib/reporting/format";
+import { hourLabel } from "@/lib/reporting/format";
 import { DEFAULT_RANGE, WEEKDAYS, rangeDays, resolveRange } from "@/lib/reporting/ranges";
 import { exportCsv } from "./report_export";
 import { ExportButton, RangeSelect, ReportFailed, ReportLoading, ShareBar, TrendChart, TruncatedNote, deltaStat } from "./report_ui";
+import { useReportFormat } from "./use_report_format";
 import { useReportSources } from "./use_report_sources";
 
 const MIX = [
@@ -35,6 +36,7 @@ const MIX = [
 ];
 
 function Heatmap({ data, kind }) {
+  const { number, timezone } = useReportFormat();
   const { matrix, max, total } = data;
   let peak = { d: 0, h: 0, v: 0 };
   matrix.forEach((row, d) => row.forEach((v, h) => v > peak.v && (peak = { d, h, v })));
@@ -58,7 +60,7 @@ function Heatmap({ data, kind }) {
                 {row.map((v, h) => (
                   <span
                     key={h}
-                    title={`${WEEKDAYS[d]} ${hourLabel(h)} — ${formatNumber(v)} ${kind}`}
+                    title={`${WEEKDAYS[d]} ${hourLabel(h)} — ${number(v)} ${kind}`}
                     className="h-6 rounded-[3px] border border-border/60"
                     style={{
                       backgroundColor: v
@@ -73,38 +75,39 @@ function Heatmap({ data, kind }) {
         </div>
       </div>
       <p className="text-xs text-text-secondary">
-        Busiest hour: <span className="font-medium text-foreground">{WEEKDAYS[peak.d]} {hourLabel(peak.h)}</span> ({formatNumber(peak.v)} {kind}). Times are in your local time zone.
+        Busiest hour: <span className="font-medium text-foreground">{WEEKDAYS[peak.d]} {hourLabel(peak.h)}</span> ({number(peak.v)} {kind}). Times are in the workspace&apos;s time zone, {timezone.replace(/_/g, " ")}.
       </p>
     </div>
   );
 }
 
-const providerColumns = [
+const providerColumns = ({ number, percent }) => [
   { key: "provider", header: "Mailbox provider", className: "font-medium text-foreground" },
-  { key: "delivered", header: "Delivered", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => formatNumber(r.delivered) },
-  { key: "openRate", header: "Open rate", align: "right", className: "tabular-nums text-foreground", render: (r) => formatPercent(r.openRate) },
-  { key: "clickRate", header: "Click rate", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => formatPercent(r.clickRate) },
-  { key: "ctor", header: "Click-to-open", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => formatPercent(r.ctor) },
+  { key: "delivered", header: "Delivered", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => number(r.delivered) },
+  { key: "openRate", header: "Open rate", align: "right", className: "tabular-nums text-foreground", render: (r) => percent(r.openRate) },
+  { key: "clickRate", header: "Click rate", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => percent(r.clickRate) },
+  { key: "ctor", header: "Click-to-open", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => percent(r.ctor) },
 ];
 
-const linkColumns = (totalClicks) => [
+const linkColumns = ({ number, percent }, totalClicks) => [
   { key: "url", header: "Link", className: "max-w-[360px] truncate font-mono text-xs text-muted-foreground", render: (l) => <span title={l.url}>{l.url}</span> },
-  { key: "clicks", header: "Clicks", align: "right", className: "tabular-nums text-foreground", render: (l) => formatNumber(l.clicks) },
-  { key: "unique", header: "Unique", align: "right", className: "tabular-nums text-muted-foreground", render: (l) => formatNumber(l.uniqueClicks) },
-  { key: "campaigns", header: "Campaigns", align: "right", className: "tabular-nums text-muted-foreground", render: (l) => formatNumber(l.campaignIds.length) },
+  { key: "clicks", header: "Clicks", align: "right", className: "tabular-nums text-foreground", render: (l) => number(l.clicks) },
+  { key: "unique", header: "Unique", align: "right", className: "tabular-nums text-muted-foreground", render: (l) => number(l.uniqueClicks) },
+  { key: "campaigns", header: "Campaigns", align: "right", className: "tabular-nums text-muted-foreground", render: (l) => number(l.campaignIds.length) },
   {
     key: "share",
     header: "Share",
     render: (l) => (
       <div className="flex items-center gap-2">
         <ShareBar value={totalClicks ? l.clicks / totalClicks : 0} />
-        <span className="w-12 text-xs tabular-nums text-muted-foreground">{formatPercent(totalClicks ? l.clicks / totalClicks : 0, 0)}</span>
+        <span className="w-12 text-xs tabular-nums text-muted-foreground">{percent(totalClicks ? l.clicks / totalClicks : 0, 0)}</span>
       </div>
     ),
   },
 ];
 
 export function EngagementScreen() {
+  const fmt = useReportFormat();
   const [range, setRange] = useState(DEFAULT_RANGE);
   const [heatKind, setHeatKind] = useState("opens");
   const lookbackDays = Math.max(0, 90 - 2 * rangeDays(range));
@@ -116,7 +119,7 @@ export function EngagementScreen() {
 
   const model = useMemo(() => {
     if (!sources || !loadedAt) return null;
-    const r = resolveRange(range, loadedAt);
+    const r = resolveRange(range, loadedAt, sources.general);
     const inRange = deliveriesInWindow(sources.deliveries, r.start, r.end);
     const now = summarize(inRange);
     const prev = summarize(deliveriesInWindow(sources.deliveries, r.prevStart, r.prevEnd));
@@ -124,10 +127,10 @@ export function EngagementScreen() {
     return {
       range: r,
       stats: [
-        deltaStat({ label: "Unique opens", value: now.opens, previous: prev.opens, range }),
-        deltaStat({ label: "Unique clicks", value: now.clicks, previous: prev.clicks, range }),
-        deltaStat({ label: "Open rate", value: now.openRate, previous: prev.openRate, format: "percent", rate: true, range }),
-        deltaStat({ label: "Click-to-open rate", value: now.ctor, previous: prev.ctor, format: "percent", rate: true, range }),
+        deltaStat({ fmt, label: "Unique opens", value: now.opens, previous: prev.opens, range }),
+        deltaStat({ fmt, label: "Unique clicks", value: now.clicks, previous: prev.clicks, range }),
+        deltaStat({ fmt, label: "Open rate", value: now.openRate, previous: prev.openRate, format: "percent", rate: true, range }),
+        deltaStat({ fmt, label: "Click-to-open rate", value: now.ctor, previous: prev.ctor, format: "percent", rate: true, range }),
       ],
       series: deliverySeries(sources.deliveries, r),
       heat: { opens: hourWeekdayMatrix(sources.deliveries, "opens", r), clicks: hourWeekdayMatrix(sources.deliveries, "clicks", r) },
@@ -136,7 +139,7 @@ export function EngagementScreen() {
       links: links.slice(0, 15),
       linkClicks: links.reduce((s, l) => s + l.clicks, 0),
     };
-  }, [sources, loadedAt, range]);
+  }, [sources, loadedAt, range, fmt]);
 
   const exportLinks = () =>
     exportCsv("top-links.csv", model.links.map((l) => ({ ...l, campaigns: l.campaignIds.length })), [
@@ -201,14 +204,14 @@ export function EngagementScreen() {
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_360px]">
             <SectionCard bare title="By mailbox provider" description="Email engagement grouped by where recipients' inboxes live.">
               <DataTable
-                columns={providerColumns}
+                columns={providerColumns(fmt)}
                 data={model.providers}
                 getRowKey={(r) => r.provider}
                 empty={<div className="rounded-xl border border-border bg-surface-subtle"><EmptyState title="No email delivered in this period" description="Provider breakdowns cover email sends only." /></div>}
               />
             </SectionCard>
 
-            <SectionCard title="Audience engagement" description={`${formatNumber(model.mix.total)} subscribed contacts by their latest engagement.`}>
+            <SectionCard title="Audience engagement" description={`${fmt.number(model.mix.total)} subscribed contacts by their latest engagement.`}>
               {model.mix.total ? (
                 <div className="space-y-4">
                   <div className="flex h-2.5 overflow-hidden rounded-full bg-surface-hover" aria-hidden="true">
@@ -227,8 +230,8 @@ export function EngagementScreen() {
                           </span>
                         </span>
                         <span className="shrink-0 text-right tabular-nums">
-                          <span className="block font-medium text-foreground">{formatNumber(model.mix[m.key])}</span>
-                          <span className="block text-xs text-text-tertiary">{formatPercent(model.mix[m.key] / model.mix.total, 0)}</span>
+                          <span className="block font-medium text-foreground">{fmt.number(model.mix[m.key])}</span>
+                          <span className="block text-xs text-text-tertiary">{fmt.percent(model.mix[m.key] / model.mix.total, 0)}</span>
                         </span>
                       </div>
                     ))}
@@ -242,7 +245,7 @@ export function EngagementScreen() {
 
           <SectionCard bare title="Most clicked links" description="Tracked link clicks from messages in this period, tracking parameters removed.">
             <DataTable
-              columns={linkColumns(model.linkClicks)}
+              columns={linkColumns(fmt, model.linkClicks)}
               data={model.links}
               getRowKey={(l) => l.url}
               empty={

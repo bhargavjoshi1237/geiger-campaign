@@ -8,6 +8,8 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
+import { sameData } from "@/lib/workspace/same_data";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import {
@@ -38,15 +40,18 @@ import {
   StatsBar,
   Toolbar,
 } from "@geiger/ui";
-import { SLUG_TAKEN, createTrackingLink, listTrackingLinks, softDeleteTrackingLink, updateTrackingLink } from "@/lib/supabase/tracking_links";
-import { listTrackedEvents } from "@/lib/supabase/tracked_events";
+import { SLUG_TAKEN, createTrackingLink, listAttributionEvents, listTrackingLinks, softDeleteTrackingLink, updateTrackingLink } from "@/lib/supabase/tracking_links";
 import { listCampaigns } from "@/lib/supabase/campaigns";
 import { listContactsByIds } from "@/lib/supabase/contacts";
 import { getUser } from "@/lib/supabase/user";
-import { buildTrackedUrl, cleanUtm, isHttpUrl, normalizeLinkSlug, randomSlug } from "@/lib/acquisition/tracking";
-import { ATTRIBUTION_GROUPS, ATTRIBUTION_MODELS, attributeSources, dominantCurrency, linkPerformance } from "@/lib/acquisition/attribution";
+import { buildTrackedUrl, cleanUtm, normalizeLinkSlug, randomSlug } from "@/lib/acquisition/tracking";
+import { normalizeDestination } from "@/lib/creators/links";
+import { ATTRIBUTION_GROUPS, ATTRIBUTION_MODELS, addUpOthers, attributeSources, linkPerformance, orderCurrency } from "@/lib/acquisition/attribution";
+import { OtherCurrenciesNote } from "@/components/internal/screens/reporting/report_ui";
+import { useReportFormat } from "@/components/internal/screens/reporting/use_report_format";
 import { DESTRUCTIVE_ICON_BUTTON, OUTLINE_BUTTON, formatDate, formatNumber, percent, relativeTime } from "./constants";
 import { CopyField, DeleteDialog, copyText, useAcquisitionStatus } from "./shared";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const VIEW_OPTIONS = [
   { value: "links", label: "Tracked links" },
@@ -80,15 +85,15 @@ const toDraft = (l) => ({
 
 const draftToInput = (d) => ({
   name: d.name.trim(),
-  destinationUrl: d.destinationUrl.trim(),
+  destinationUrl: normalizeDestination(d.destinationUrl),
   utm: cleanUtm({ source: d.source, medium: d.medium, campaign: d.campaign, term: d.term, content: d.content }),
   slug: normalizeLinkSlug(d.slug),
   campaignId: d.campaignId === "none" ? null : d.campaignId,
 });
 
 const missingField = (d) =>
-  !isHttpUrl(d.destinationUrl)
-    ? "a destination URL starting with https://"
+  !normalizeDestination(d.destinationUrl)
+    ? "a destination URL, like https://example.com"
     : !d.source.trim()
       ? "a source"
       : !d.medium.trim()
@@ -101,16 +106,8 @@ const missingField = (d) =>
 
 const linkTitle = (l) => l.name || l.utm?.campaign || l.slug || "Untitled link";
 
-function formatMoney(amount, currency = "USD") {
-  try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: Math.abs(amount) >= 1000 ? 0 : 2 }).format(amount || 0);
-  } catch {
-    return `${formatNumber(Math.round(amount || 0))} ${currency}`;
-  }
-}
-
 function UtmFields({ draft, set, idPrefix, campaigns, baseUrl, disabled }) {
-  const preview = isHttpUrl(draft.destinationUrl) ? buildTrackedUrl(draft.destinationUrl, cleanUtm(draft)) : "";
+  const preview = buildTrackedUrl(normalizeDestination(draft.destinationUrl), cleanUtm(draft));
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       <Field label="Name" htmlFor={`${idPrefix}-name`} hint="Optional. Shown in this list; defaults to the campaign tag.">
@@ -249,9 +246,11 @@ function LinkEditor({ record, projectId, events, periodLabel, campaigns, baseUrl
   const [draft, setDraft] = useState(() => toDraft(record));
   const [saving, setSaving] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record));
-  const perf = useMemo(() => linkPerformance(record, events), [record, events]);
-  const currency = useMemo(() => dominantCurrency(events), [events]);
+  const dirty = !sameData(draft, toDraft(record));
+  const { money, currency: home, otherCurrencies } = useReportFormat();
+  const currency = useMemo(() => orderCurrency(events, home), [events, home]);
+  const perf = useMemo(() => linkPerformance(record, events, { currency, home }), [record, events, currency, home]);
+  const orderHint = perf.orders ? `${formatNumber(perf.orders)} order${perf.orders === 1 ? "" : "s"} by people who clicked` : "No orders after a click yet";
   const shortUrl = baseUrl ? `${baseUrl}/l/${record.slug}` : "";
 
   const save = async () => {
@@ -269,11 +268,12 @@ function LinkEditor({ record, projectId, events, periodLabel, campaigns, baseUrl
   const performance = [
     { label: "Clicks", value: record.clicks ? formatNumber(record.clicks) : "—", icon: MousePointerClick, hint: record.lastClickedAt ? `All time · last ${relativeTime(record.lastClickedAt).toLowerCase()}` : "Not clicked yet" },
     { label: "Signups", value: perf.signups ? formatNumber(perf.signups) : "—", icon: UserPlus, hint: `Form submissions carrying these tags · ${periodLabel.toLowerCase()}` },
-    { label: "Revenue", value: perf.revenue ? formatMoney(perf.revenue, currency) : "—", icon: Wallet, hint: perf.orders ? `${formatNumber(perf.orders)} order${perf.orders === 1 ? "" : "s"} by people who clicked` : "No orders after a click yet" },
+    { label: "Revenue", value: perf.revenue ? statValue(money(perf.revenue, currency)) : "—", icon: Wallet, hint: [orderHint, otherCurrencies(perf.others)].filter(Boolean).join(". ") },
   ];
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={linkTitle({ ...record, name: draft.name, utm: { campaign: draft.campaign } })}
       badges={
@@ -345,6 +345,7 @@ export function SourceTrackingScreen() {
   const { recordId, openRecord, closeRecord } = useWorkspaceUrl();
   const canEdit = useCan("campaign.acquisition.edit");
   const { baseUrl } = useAcquisitionStatus(projectId);
+  const { money, currency: home } = useReportFormat();
   const [links, setLinks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [events, setEvents] = useState(null);
@@ -379,7 +380,7 @@ export function SourceTrackingScreen() {
     if (!projectId) return undefined;
     let cancelled = false;
     const since = new Date(Date.now() - Number(period) * 86400000).toISOString();
-    listTrackedEvents(projectId, { since, limit: 20000 }).then((rows) => {
+    listAttributionEvents(projectId, { since }).then((rows) => {
       if (cancelled) return;
       if (rows === null) toast.error("Couldn't load tracked events.");
       setEvents(rows ?? []);
@@ -391,12 +392,12 @@ export function SourceTrackingScreen() {
 
   const periodLabel = PERIOD_OPTIONS.find((p) => p.value === period)?.label || "";
   const eventRows = useMemo(() => events || [], [events]);
-  const currency = useMemo(() => dominantCurrency(eventRows), [eventRows]);
-  const sources = useMemo(() => attributeSources(eventRows, { model, groupBy }), [eventRows, model, groupBy]);
-  const performanceById = useMemo(() => Object.fromEntries(links.map((l) => [l.id, linkPerformance(l, eventRows)])), [links, eventRows]);
+  const currency = useMemo(() => orderCurrency(eventRows, home), [eventRows, home]);
+  const sources = useMemo(() => attributeSources(eventRows, { model, groupBy, currency, home }), [eventRows, model, groupBy, currency, home]);
+  const performanceById = useMemo(() => Object.fromEntries(links.map((l) => [l.id, linkPerformance(l, eventRows, { currency, home })])), [links, eventRows, currency, home]);
+  const bySource = useMemo(() => attributeSources(eventRows, { model, groupBy: "source", currency, home }), [eventRows, model, currency, home]);
 
   const stats = useMemo(() => {
-    const bySource = attributeSources(eventRows, { model, groupBy: "source" });
     const tagged = bySource.filter((r) => r.source !== "(direct)");
     const signups = bySource.reduce((s, r) => s + r.signups, 0);
     const taggedSignups = tagged.reduce((s, r) => s + r.signups, 0);
@@ -404,9 +405,9 @@ export function SourceTrackingScreen() {
       { label: "Tracked links", value: formatNumber(links.length) },
       { label: "Link clicks", value: formatNumber(eventRows.filter((e) => e.name === "link_clicked").length), footer: periodLabel },
       { label: "Signups from tagged traffic", value: formatNumber(taggedSignups), footer: signups ? `${percent(taggedSignups, signups)} of ${formatNumber(signups)} signups` : periodLabel },
-      { label: "Attributed revenue", value: formatMoney(tagged.reduce((s, r) => s + r.revenue, 0), currency), footer: ATTRIBUTION_MODELS.find((m) => m.value === model)?.label },
+      { label: "Attributed revenue", value: statValue(money(tagged.reduce((s, r) => s + r.revenue, 0), currency)), footer: ATTRIBUTION_MODELS.find((m) => m.value === model)?.label },
     ];
-  }, [eventRows, links.length, model, periodLabel, currency]);
+  }, [eventRows, bySource, links.length, model, periodLabel, currency, money]);
 
   // Mediums are free text, so the options come from the links (plus the active pick).
   const mediumFilterOptions = useMemo(() => {
@@ -496,7 +497,10 @@ export function SourceTrackingScreen() {
       return;
     }
     setLinks((p) => p.filter((x) => x.id !== l.id));
-    if (recordId === l.id) closeRecord();
+    if (recordId === l.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success(`Deleted "${linkTitle(l)}".`);
   };
 
@@ -619,7 +623,7 @@ export function SourceTrackingScreen() {
       align: "right",
       render: (s) => (
         <div className="flex flex-col items-end">
-          <span className="tabular-nums text-foreground">{formatMoney(s.revenue, currency)}</span>
+          <span className="tabular-nums text-foreground">{[money(s.revenue, currency), ...s.others.map((o) => money(o.total, o.currency))].join(" + ")}</span>
           <span className="text-xs tabular-nums text-text-secondary">{totalRevenue ? percent(s.revenue, totalRevenue) : "—"}</span>
         </div>
       ),
@@ -637,6 +641,7 @@ export function SourceTrackingScreen() {
       <ScreenHeader title="Source Tracking" description="Tag links with UTM parameters and see which sources bring visitors, signups and revenue." actions={newLinkButton} />
 
       <StatsBar stats={stats} />
+      <OtherCurrenciesNote others={addUpOthers(bySource.filter((r) => r.source !== "(direct)"))} />
 
       <Toolbar>
         <div className="flex flex-wrap items-center gap-2">

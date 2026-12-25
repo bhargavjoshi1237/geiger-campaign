@@ -110,8 +110,8 @@ export function AssetPickerDialog({ open, onOpenChange, projectId, onPick }) {
   );
 }
 
-// URL input with a library picker and a small preview.
-export function ImageField({ id, label, hint, value, onChange, onPickAlt, projectId, disabled, className }) {
+// URL input with a library picker and a small preview. `onPick` gets { src, alt } so both can be set in one change.
+export function ImageField({ id, label, hint, value, onChange, onPick, projectId, disabled, className }) {
   const [open, setOpen] = useState(false);
   return (
     <div className={cn("flex flex-col gap-1.5", className)}>
@@ -131,10 +131,7 @@ export function ImageField({ id, label, hint, value, onChange, onPickAlt, projec
         open={open}
         onOpenChange={setOpen}
         projectId={projectId}
-        onPick={(picked) => {
-          onChange(picked.src);
-          if (picked.alt && onPickAlt) onPickAlt(picked.alt);
-        }}
+        onPick={(picked) => (onPick ? onPick(picked) : onChange(picked.src))}
       />
     </div>
   );

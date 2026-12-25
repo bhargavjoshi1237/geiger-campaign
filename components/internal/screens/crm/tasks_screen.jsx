@@ -8,6 +8,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import {
@@ -46,9 +47,8 @@ import {
 import { createTask, listTasks, softDeleteTask, updateTask } from "@/lib/supabase/crm_tasks";
 import { listDeals } from "@/lib/supabase/deals";
 import { listCompanies } from "@/lib/supabase/companies";
-import { listContacts } from "@/lib/supabase/contacts";
 import { TASK_PRIORITIES, TASK_PRIORITY_MAP, TASK_STATUS_MAP } from "@/lib/crm/constants";
-import { dueState, formatDateTime, fromLocalInput, toLocalInput } from "@/lib/crm/format";
+import { useCrmFormat } from "./use_crm_format";
 import {
   DeleteDialog,
   OUTLINE_BTN,
@@ -57,6 +57,7 @@ import {
   PersonSelect,
   RecordLink,
   RecordPicker,
+  loadCrmContacts,
   personName,
   recordLabel,
   useCrmPeople,
@@ -103,8 +104,9 @@ function PrioritySelect({ value, onChange, disabled, id }) {
 }
 
 function DueLabel({ task, now }) {
+  const { dueState, formatDateTime } = useCrmFormat();
   if (!task.dueAt) return <span className="text-text-tertiary">—</span>;
-  const state = task.status === "open" ? dueState(task.dueAt, new Date(now)) : "none";
+  const state = task.status === "open" ? dueState(task.dueAt, now) : "none";
   return (
     <span className={cn(state === "overdue" && "text-red-600 dark:text-red-400", state === "today" && "text-amber-600 dark:text-amber-400")}>
       {state === "overdue" ? "Overdue · " : state === "today" ? "Today · " : ""}
@@ -128,6 +130,7 @@ function AddTaskDialog({ open, onOpenChange, onCreate, index, people, me }) {
 }
 
 function AddTaskForm({ onClose, onCreate, index, people, me }) {
+  const { fromLocalInput } = useCrmFormat();
   const [form, setForm] = useState({ title: "", notes: "", record: null, priority: "medium", due: "", assigneeId: me?.id || null });
   const [pending, setPending] = useState(false);
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
@@ -197,7 +200,7 @@ function AddTaskForm({ onClose, onCreate, index, people, me }) {
   );
 }
 
-const toDraft = (t) => ({
+const toDraft = (t, toLocalInput) => ({
   title: t.title || "",
   notes: t.notes || "",
   record: t.relatedType && t.relatedId ? { type: t.relatedType, id: t.relatedId } : null,
@@ -208,10 +211,11 @@ const toDraft = (t) => ({
 });
 
 function TaskEditor({ task, index, people, byId, me, canEdit, now, onBack, onSave, onDelete }) {
-  const [draft, setDraft] = useState(() => toDraft(task));
+  const { formatDateTime, fromLocalInput, toLocalInput } = useCrmFormat();
+  const [draft, setDraft] = useState(() => toDraft(task, toLocalInput));
   const [saving, setSaving] = useState(false);
   const set = (k) => (v) => setDraft((d) => ({ ...d, [k]: v }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(task));
+  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(task, toLocalInput));
 
   const save = async () => {
     setSaving(true);
@@ -227,11 +231,12 @@ function TaskEditor({ task, index, people, byId, me, canEdit, now, onBack, onSav
     };
     const ok = await onSave(task, patch);
     setSaving(false);
-    if (ok) setDraft(toDraft({ ...task, ...patch }));
+    if (ok) setDraft(toDraft({ ...task, ...patch }, toLocalInput));
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Tasks", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -349,14 +354,15 @@ export function TasksScreen() {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([listTasks(projectId), listDeals(projectId), listCompanies(projectId), listContacts(projectId)]).then(
-      ([taskRows, dealRows, companyRows, contactRows]) => {
+    Promise.all([listTasks(projectId), listDeals(projectId), listCompanies(projectId)]).then(
+      async ([taskRows, dealRows, companyRows]) => {
+        const contactRows = await loadCrmContacts(projectId, (taskRows ?? []).map((t) => (t.relatedType === "contact" ? t.relatedId : null)));
         if (!alive) return;
         if (taskRows === null) toast.error("Couldn't load tasks.");
         setTasks(taskRows ?? []);
         setDeals(dealRows ?? []);
         setCompanies(companyRows ?? []);
-        setContacts(contactRows ?? []);
+        setContacts(contactRows);
         setLoadedFor(projectId);
       },
     );
@@ -366,8 +372,8 @@ export function TasksScreen() {
   }, [projectId]);
 
   const loading = loadedFor !== projectId;
-  const index = useRecordIndex({ deals, companies, contacts });
-  const today = useMemo(() => new Date(now), [now]);
+  const index = useRecordIndex({ projectId, deals, companies, contacts, setContacts });
+  const { countStat, dueState, locale, timezone } = useCrmFormat();
 
   const scoped = useMemo(() => {
     if (scope === "mine") return tasks.filter((t) => t.assigneeId && t.assigneeId === me?.id);
@@ -382,7 +388,7 @@ export function TasksScreen() {
       .filter((t) => {
         if (statusFilter !== "all" && t.status !== statusFilter) return false;
         if (priorityFilter !== "all" && t.priority !== priorityFilter) return false;
-        if (dueFilter !== "all" && dueState(t.dueAt, today) !== dueFilter) return false;
+        if (dueFilter !== "all" && dueState(t.dueAt, now) !== dueFilter) return false;
         if (q && !`${t.title} ${t.notes} ${recordLabel(index, t.relatedType, t.relatedId)}`.toLowerCase().includes(q)) return false;
         return true;
       })
@@ -390,20 +396,20 @@ export function TasksScreen() {
         if (a.status !== b.status) return a.status === "open" ? -1 : 1;
         return (a.dueAt || "9999").localeCompare(b.dueAt || "9999");
       });
-  }, [scoped, query, statusFilter, priorityFilter, dueFilter, today, index]);
+  }, [scoped, query, statusFilter, priorityFilter, dueFilter, now, index, dueState]);
 
   const stats = useMemo(() => {
     const open = scoped.filter((t) => t.status === "open");
-    const overdue = open.filter((t) => dueState(t.dueAt, today) === "overdue").length;
-    const dueToday = open.filter((t) => dueState(t.dueAt, today) === "today").length;
+    const overdue = open.filter((t) => dueState(t.dueAt, now) === "overdue").length;
+    const dueToday = open.filter((t) => dueState(t.dueAt, now) === "today").length;
     const doneWeek = scoped.filter((t) => t.status === "done" && t.completedAt && now - new Date(t.completedAt).getTime() < WEEK).length;
     return [
-      { label: "Open tasks", value: open.length.toLocaleString("en-US"), footer: `${open.filter((t) => t.priority === "high").length} high priority` },
-      { label: "Overdue", value: overdue.toLocaleString("en-US"), footer: "Past their due date" },
-      { label: "Due today", value: dueToday.toLocaleString("en-US"), footer: today.toLocaleDateString("en-US", { weekday: "long" }) },
-      { label: "Completed", value: doneWeek.toLocaleString("en-US"), footer: "In the last 7 days" },
+      { label: "Open tasks", value: countStat(open.length), footer: `${open.filter((t) => t.priority === "high").length} high priority` },
+      { label: "Overdue", value: countStat(overdue), footer: "Past their due date" },
+      { label: "Due today", value: countStat(dueToday), footer: new Intl.DateTimeFormat(locale, { weekday: "long", timeZone: timezone }).format(now) },
+      { label: "Completed", value: countStat(doneWeek), footer: "In the last 7 days" },
     ];
-  }, [scoped, today, now]);
+  }, [scoped, now, countStat, dueState, locale, timezone]);
 
   const pager = usePagination(filtered, { resetKey: `${scope}|${query}|${dueFilter}|${statusFilter}|${priorityFilter}|${assigneeFilter}` });
 
@@ -488,7 +494,10 @@ export function TasksScreen() {
   const handleDelete = async (task) => {
     setDeleteTarget(null);
     setTasks((prev) => prev.filter((t) => t.id !== task.id));
-    if (recordId === task.id) closeRecord();
+    if (recordId === task.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (!(await softDeleteTask(task.id))) {
       setTasks((prev) => [task, ...prev]);
       toast.error("Couldn't delete the task.");
@@ -513,7 +522,7 @@ export function TasksScreen() {
     return (
       <>
         <TaskEditor
-          key={open.id}
+          key={`${open.id}:${timezone}`}
           task={open}
           index={index}
           people={people}

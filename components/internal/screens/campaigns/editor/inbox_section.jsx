@@ -9,23 +9,19 @@ import { PREHEADER_LIMIT, SUBJECT_LIMIT } from "../constants";
 export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // Sender, subject and preheader (email), plus the internal note every channel has.
-export function InboxSection({ draft, set, groups, readOnly, noteReadOnly = readOnly, isEmail }) {
-  const fromInvalid = draft.fromEmail && !EMAIL_PATTERN.test(draft.fromEmail);
+export function InboxSection({ draft, set, groups, readOnly, noteReadOnly = readOnly, isEmail, inherited = null }) {
   const replyInvalid = draft.replyTo && !EMAIL_PATTERN.test(draft.replyTo);
   return (
     <div className="space-y-6">
       {isEmail ? (
         <>
-          <SectionCard bare title="Sender" description="Who the email comes from. The from address must be on a verified sending domain.">
+          <SectionCard bare title="Sender" description="Emails leave from a shared Geiger address with your name on it. Replies go to your own address.">
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="From name" htmlFor="cmp-from-name">
-                <Input id="cmp-from-name" value={draft.fromName} onChange={(e) => set("fromName")(e.target.value)} placeholder="e.g. Halcyon Studio" disabled={readOnly} />
+              <Field label="Sender name" htmlFor="cmp-from-name" hint={inherited?.name ? "Empty uses the name shown here." : "What people see next to the subject."}>
+                <Input id="cmp-from-name" value={draft.fromName} onChange={(e) => set("fromName")(e.target.value)} placeholder={inherited?.name || "e.g. Halcyon Studio"} maxLength={64} disabled={readOnly} />
               </Field>
-              <Field label="From email" htmlFor="cmp-from-email" hint={fromInvalid ? "Enter a valid email address." : undefined}>
-                <Input id="cmp-from-email" type="email" value={draft.fromEmail} onChange={(e) => set("fromEmail")(e.target.value.trim())} placeholder="hello@yourdomain.com" aria-invalid={fromInvalid || undefined} disabled={readOnly} />
-              </Field>
-              <Field label="Reply-to" htmlFor="cmp-reply-to" hint={replyInvalid ? "Enter a valid email address." : "Optional. Replies go here instead of the from address."} className="sm:col-span-2">
-                <Input id="cmp-reply-to" type="email" value={draft.replyTo} onChange={(e) => set("replyTo")(e.target.value.trim())} placeholder="replies@yourdomain.com" aria-invalid={replyInvalid || undefined} disabled={readOnly} />
+              <Field label="Reply-to address" htmlFor="cmp-reply-to" hint={replyInvalid ? "Enter a valid email address." : inherited?.replyTo ? "Empty uses the address shown here." : "Your own address. Without one, answers won't reach you."}>
+                <Input id="cmp-reply-to" type="email" value={draft.replyTo} onChange={(e) => set("replyTo")(e.target.value.trim())} placeholder={inherited?.replyTo || "hello@yourcompany.com"} aria-invalid={replyInvalid || undefined} disabled={readOnly} />
               </Field>
             </div>
           </SectionCard>
@@ -55,7 +51,7 @@ export function InboxSection({ draft, set, groups, readOnly, noteReadOnly = read
               />
               <div className="rounded-lg border border-border bg-surface-card px-4 py-3">
                 <p className="text-[10px] font-semibold uppercase tracking-wider text-text-tertiary">Inbox preview (no contact data)</p>
-                <p className="mt-1.5 truncate text-sm font-medium text-foreground">{draft.fromName || "From name"}</p>
+                <p className="mt-1.5 truncate text-sm font-medium text-foreground">{draft.fromName || inherited?.name || "Sender name"}</p>
                 <p className="truncate text-sm text-foreground">{applyMergeTags(draft.subject, {}) || "No subject yet"}</p>
                 <p className="truncate text-xs text-text-secondary">{applyMergeTags(draft.preheader, {}) || "No preheader"}</p>
               </div>

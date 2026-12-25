@@ -1,3 +1,4 @@
+import { appUrl } from "@/lib/acquisition/server/request";
 import { after, NextResponse } from "next/server";
 import { adminClient } from "@/lib/supabase/admin";
 import { recordJoinClick, resolveJoinLink } from "@/lib/communities/links";
@@ -12,10 +13,7 @@ export async function GET(request, { params }) {
   const admin = adminClient();
   const link = await resolveJoinLink(admin, slug);
   if (!link) {
-    const missing = request.nextUrl.clone();
-    missing.pathname = `/j/${encodeURIComponent(String(slug || "").toLowerCase())}/unavailable`;
-    missing.search = "";
-    return NextResponse.redirect(missing, 302);
+    return NextResponse.redirect(appUrl(request, `/j/${encodeURIComponent(String(slug || "").toLowerCase())}/unavailable`), 302);
   }
   const context = {
     url: request.url,

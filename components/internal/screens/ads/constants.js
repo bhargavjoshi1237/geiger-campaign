@@ -1,4 +1,5 @@
 // Lookups and formatters for the Ads screens (config only — rows come from the data layer).
+import { shown } from "@/lib/settings/current_locale";
 
 export const ACCOUNT_STATUS_MAP = {
   connected: { label: "Connected", variant: "success", dotClass: "bg-emerald-500" },
@@ -89,40 +90,31 @@ export const DATE_PRESET_OPTIONS = [
 export function formatMoney(value, currency = "USD", { decimals } = {}) {
   if (value == null || Number.isNaN(Number(value))) return "—";
   const n = Number(value);
-  try {
-    return n.toLocaleString("en-US", {
-      style: "currency",
-      currency: currency || "USD",
-      minimumFractionDigits: decimals ?? (Math.abs(n) >= 1000 ? 0 : 2),
-      maximumFractionDigits: decimals ?? (Math.abs(n) >= 1000 ? 0 : 2),
-    });
-  } catch {
-    return `${n.toFixed(2)} ${currency}`;
-  }
+  return shown().money(n, { currency, cents: (decimals ?? (Math.abs(n) >= 1000 ? 0 : 2)) > 0 });
 }
 
 export function formatNumber(value) {
   if (value == null || Number.isNaN(Number(value))) return "—";
-  return Number(value).toLocaleString("en-US");
+  return shown().number(value);
 }
 
 export function formatPercent(value, digits = 1) {
   if (value == null || Number.isNaN(Number(value))) return "—";
-  return `${Number(value).toFixed(digits)}%`;
+  return shown().percent(value, digits);
 }
 
 export function formatDate(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return shown().date(d);
 }
 
 export function formatDateTime(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return shown().date(d, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 export function timeAgo(iso, now = Date.now()) {

@@ -17,7 +17,8 @@ import {
 import { listTrackedEvents } from "@/lib/supabase/tracked_events";
 import { contactLabels } from "@/lib/supabase/event_definitions";
 import { CodeBlock } from "../shared/code_block";
-import { formatDateTime, OUTLINE_BUTTON, relativeTime } from "../shared/format";
+import { OUTLINE_BUTTON } from "../shared/format";
+import { useDataFormat } from "../shared/use_data_format";
 
 const POLL_MS = 5000;
 
@@ -32,6 +33,7 @@ function pathOf(url) {
 
 // The newest tracked events, refreshed every few seconds while visible; a row opens its full payload.
 export function LiveStream({ projectId, name = null, compact = false }) {
+  const { formatDateTime, money, relativeTime } = useDataFormat();
   const [events, setEvents] = useState([]);
   const [labels, setLabels] = useState({});
   const [loading, setLoading] = useState(true);
@@ -80,7 +82,7 @@ export function LiveStream({ projectId, name = null, compact = false }) {
     },
     { key: "source", header: "Source", render: (e) => <Badge variant="neutral">{e.source}</Badge> },
     { key: "url", header: "Page", className: "max-w-[240px] truncate text-muted-foreground", render: (e) => pathOf(e.url) },
-    { key: "revenue", header: "Revenue", align: "right", className: "tabular-nums text-muted-foreground", render: (e) => (e.revenue != null ? `${e.revenue.toLocaleString("en-US", { minimumFractionDigits: 2 })} ${e.currency || ""}` : "—") },
+    { key: "revenue", header: "Revenue", align: "right", className: "tabular-nums text-muted-foreground", render: (e) => (e.revenue != null ? money(e.revenue, e.currency) : "—") },
   ];
 
   return (

@@ -15,9 +15,11 @@ export async function POST(request, { params }) {
     const db = adminClient();
     if (!db) throw notConfigured("Popup tracking isn't available: the server database key isn't configured.");
     if (!isUuid(popupId) || body?.type !== "impression") return new Response(null, { status: 204 });
-    const { data: popup } = await db.from("popups").select("id, status").eq("id", popupId).is("deleted_at", null).maybeSingle();
+    const { data: popup } = await db.from("popups").select("id, status, form_id").eq("id", popupId).is("deleted_at", null).maybeSingle();
     if (popup?.status === "active" && countOnce("popup_impression", clientIp(request), popup.id)) {
       await bump(db, "popups", popup.id, "impressions");
+      // The popup shows its form, and signups from it count for the form too.
+      if (popup.form_id && countOnce("form_view", clientIp(request), popup.form_id)) await bump(db, "forms", popup.form_id, "view_count");
     }
     return new Response(null, { status: 204 });
   });

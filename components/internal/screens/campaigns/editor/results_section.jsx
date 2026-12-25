@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { BarChart3, Link2, Trophy } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import {
@@ -15,25 +16,34 @@ import {
   StatGrid,
 } from "@geiger/ui";
 import { pickLeader, variantRates } from "@/lib/campaigns/ab";
-import { getCampaignReport } from "@/lib/campaigns/api";
+import { continueCampaign, getCampaignReport, retryCampaign } from "@/lib/campaigns/api";
+import { SendStatus, isLiveSend } from "./send_status";
 import { formatNumber, formatRate, rate } from "../constants";
+import { shown } from "@/lib/settings/current_locale";
+import { statValue } from "@/components/internal/shared/stat_value";
 
-const money = (n) => (Number(n) ? `$${Math.round(Number(n)).toLocaleString("en-US")}` : "—");
+const REFRESH_MS = 10_000;
+// A send picked up by hand starts right after the server answers.
+const START_MS = 2_500;
 
+const money = (n, currency) => (Number(n) ? shown().money(n, { cents: false, ...(currency ? { currency } : {}) }) : "—");
+
+// A newer `version` loads in the background, so the numbers on screen don't blink.
 export function useCampaignReport(projectId, campaignId, version) {
-  const [state, setState] = useState({ key: null, report: null, error: null });
-  const key = `${projectId}:${campaignId}:${version}`;
+  const [state, setState] = useState({ id: null, report: null, error: null });
+  const id = `${projectId}:${campaignId}`;
   useEffect(() => {
     if (!projectId || !campaignId) return undefined;
     let alive = true;
     getCampaignReport(projectId, campaignId).then((res) => {
-      if (alive) setState({ key, report: res.ok ? res.data : null, error: res.ok ? null : res.error });
+      if (!alive) return;
+      setState((s) => (res.ok ? { id, report: res.data, error: null } : { id, report: s.id === id ? s.report : null, error: res.error }));
     });
     return () => {
       alive = false;
     };
-  }, [projectId, campaignId, key]);
-  return { loading: state.key !== key, report: state.report, error: state.error };
+  }, [projectId, campaignId, id, version]);
+  return { loading: state.id !== id, report: state.id === id ? state.report : null, error: state.error };
 }
 
 export function reportStats(metrics = {}) {
@@ -44,12 +54,12 @@ export function reportStats(metrics = {}) {
   return [
     { label: "Recipients", value: formatNumber(metrics.recipients) },
     { label: "Delivered", value: formatNumber(delivered), hint: base ? `${formatRate(rate(delivered, metrics.recipients))} of recipients` : undefined },
-    { label: "Open rate", value: formatRate(rate(uniqueOpens, base)), hint: `${formatNumber(uniqueOpens)} opened` },
-    { label: "Click rate", value: formatRate(rate(uniqueClicks, base)), hint: `${formatNumber(uniqueClicks)} clicked` },
+    { label: "Open rate", value: statValue(formatRate(rate(uniqueOpens, base))), hint: `${formatNumber(uniqueOpens)} opened` },
+    { label: "Click rate", value: statValue(formatRate(rate(uniqueClicks, base))), hint: `${formatNumber(uniqueClicks)} clicked` },
     { label: "Bounces", value: formatNumber(metrics.bounces), hint: formatRate(rate(metrics.bounces, metrics.recipients)) },
     { label: "Unsubscribes", value: formatNumber(metrics.unsubscribes), hint: formatRate(rate(metrics.unsubscribes, base)) },
     { label: "Conversions", value: formatNumber(metrics.conversions), hint: formatRate(rate(metrics.conversions, base)) },
-    { label: "Revenue", value: money(metrics.revenue), hint: "Attributed to this campaign" },
+    { label: "Revenue", value: money(metrics.revenue, metrics.currency), hint: metrics.otherRevenue?.length ? `And ${metrics.otherRevenue.map((o) => money(o.total, o.currency)).join(", ")}` : "After refunds" },
   ];
 }
 
@@ -57,7 +67,7 @@ function TimelineChart({ timeline }) {
   const data = useMemo(
     () =>
       (timeline || []).map((t) => ({
-        label: new Date(t.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric" }),
+        label: shown().date(t.at, { month: "short", day: "numeric", hour: "numeric" }),
         opens: Number(t.opens) || 0,
         clicks: Number(t.clicks) || 0,
       })),
@@ -107,8 +117,43 @@ export function VariantTable({ variants, metric = "opens", winner, className }) 
   return <DataTable className={className} columns={columns} data={variants || []} getRowKey={(v) => v.key} />;
 }
 
-export function ResultsSection({ projectId, campaign }) {
-  const { loading, report, error } = useCampaignReport(projectId, campaign.id, campaign.updatedAt);
+// `onChanged` reloads the campaign once its send has moved on.
+export function ResultsSection({ projectId, campaign, canSend = false, onChanged }) {
+  const [tick, setTick] = useState(0);
+  const [busy, setBusy] = useState(null);
+  const { loading, report, error } = useCampaignReport(projectId, campaign.id, `${campaign.updatedAt}:${tick}`);
+  const send = report?.send || null;
+  const sending = campaign.status === "sending";
+
+  useEffect(() => {
+    if (!sending) return undefined;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") setTick((t) => t + 1);
+    }, REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [sending]);
+
+  // The send finished or stopped while this was open, so the status above has to catch up.
+  const settled = sending && send && !isLiveSend(send) ? `${send.id}:${send.status}` : null;
+  useEffect(() => {
+    if (settled) onChanged?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per change of the send, not per render of the parent
+  }, [settled]);
+
+  const act = async (key, call, done) => {
+    setBusy(key);
+    const res = await call(projectId, campaign.id);
+    if (!res.ok) {
+      setBusy(null);
+      toast.error(res.error || "That didn't work. Try again.");
+      return;
+    }
+    toast.success(done(res.data));
+    await new Promise((resolve) => setTimeout(resolve, START_MS));
+    await onChanged?.();
+    setTick((t) => t + 1);
+    setBusy(null);
+  };
 
   if (loading) return <LoadingArea size={48} label="Loading the report" panel />;
   if (!report) {
@@ -122,9 +167,31 @@ export function ResultsSection({ projectId, campaign }) {
     );
   }
 
+  const wasSent = Number(report.metrics?.recipients) > 0;
   const links = [...(report.links || [])].sort((a, b) => (b.clicks || 0) - (a.clicks || 0));
   return (
     <div className="space-y-4">
+      {send ? (
+        <SendStatus
+          send={send}
+          canSend={canSend}
+          busy={busy}
+          onContinue={() => act("continue", continueCampaign, () => "Sending again.")}
+          onRetry={() => act("retry", retryCampaign, (d) => `Trying ${formatNumber(d?.retrying)} failed ${Number(d?.retrying) === 1 ? "message" : "messages"} again.`)}
+        />
+      ) : campaign.sendError ? (
+        <SectionCard title="This campaign didn't go out">
+          <p className="text-sm text-text-secondary">{campaign.sendError}</p>
+        </SectionCard>
+      ) : null}
+      {wasSent || !send ? <Results campaign={campaign} report={report} links={links} /> : null}
+    </div>
+  );
+}
+
+function Results({ campaign, report, links }) {
+  return (
+    <>
       <StatGrid stats={reportStats(report.metrics || campaign.metrics)} columns={4} />
       <SectionCard title="Opens and clicks over time">
         <TimelineChart timeline={report.timeline} />
@@ -150,7 +217,7 @@ export function ResultsSection({ projectId, campaign }) {
           <EmptyState icon={Link2} title="No link clicks yet" description="Clicks on tracked links appear here." />
         )}
       </SectionCard>
-    </div>
+    </>
   );
 }
 

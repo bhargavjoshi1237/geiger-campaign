@@ -3,7 +3,7 @@ import { assertUuid, requirePermission } from "@/lib/server/auth";
 import { requireAdminDb } from "@/lib/integrations/admin_db";
 import { runSyncNow } from "@/lib/data/syncs";
 
-// Run a webhook sync now: push every row changed since its cursor in signed batches.
+// Run a sync now: send every row changed since its cursor to the webhook or warehouse, in batches.
 export const runtime = "nodejs";
 export const maxDuration = 300;
 

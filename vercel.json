@@ -1,3 +1,29 @@
 {
-  "$schema": "https://openapi.vercel.sh/vercel.json"
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "crons": [
+    { "path": "/campaign/api/internal/worker", "schedule": "0 0 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 1 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 2 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 3 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 4 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 5 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 6 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 7 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 8 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 9 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 10 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 11 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 12 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 13 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 14 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 15 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 16 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 17 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 18 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 19 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 20 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 21 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 22 * * *" },
+    { "path": "/campaign/api/internal/worker", "schedule": "0 23 * * *" }
+  ]
 }

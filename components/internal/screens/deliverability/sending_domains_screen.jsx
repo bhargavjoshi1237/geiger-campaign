@@ -7,6 +7,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import {
@@ -78,12 +79,15 @@ function DomainEditor({ domain, canManage, verifying, onBack, onVerify, onSaveSe
 
   const save = async () => {
     setSaving(true);
-    await onSaveSettings(domain, { region, settings: { ...domain.settings, dkimKey: dkimKey.replace(/\s+/g, "").replace(/^p=/i, "") } });
+    const key = dkimKey.replace(/\s+/g, "").replace(/^p=/i, "");
+    setDkimKey(key);
+    await onSaveSettings(domain, { region, settings: { ...domain.settings, dkimKey: key } });
     setSaving(false);
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={domain.domain}
       badges={
@@ -170,7 +174,7 @@ function DomainEditor({ domain, canManage, verifying, onBack, onVerify, onSaveSe
           {active === "details" ? (
             <SectionCard bare title="Sending setup" description="How this domain sends, and when it was last verified and checked.">
               <SettingsList>
-                <SettingRow icon={KeyRound} title="Sending provider" description="Email leaves through geiger-dash, which registers the domain with this provider and issues its DKIM key." control={<span className="text-sm text-muted-foreground">{provider.label}</span>} />
+                <SettingRow icon={KeyRound} title="Sending provider" description="The provider these DNS records are for. Campaigns don't send from this domain yet; they use the shared Geiger address." control={<span className="text-sm text-muted-foreground">{provider.label}</span>} />
                 <SettingRow title="Region" description="Where the provider sends and receives bounces for this domain." control={<span className="text-sm text-muted-foreground">{regionLabel(domain.provider, domain.region)}</span>} />
                 <SettingRow title="Return path" description="SPF and bounce handling live on this subdomain, so the domain's own SPF is untouched." control={<span className="font-mono text-xs text-muted-foreground">{provider.returnPathSubdomain}.{domain.domain}</span>} />
                 <SettingRow title="First verified" description="When every required record first passed." control={<span className="text-sm text-muted-foreground">{formatDateTime(domain.verifiedAt)}</span>} />
@@ -210,7 +214,7 @@ export function SendingDomainsScreen() {
     const count = (s) => domains.filter((d) => d.status === s).length;
     const missing = domains.reduce((n, d) => n + d.records.filter((r) => r.required && r.status !== "verified").length, 0);
     return [
-      { label: "Domains", value: loading ? "" : number(domains.length), footer: "Registered for sending" },
+      { label: "Domains", value: loading ? "" : number(domains.length), footer: "Being checked" },
       { label: "Verified", value: loading ? "" : number(count("verified")), footer: "All required records pass" },
       { label: "Pending", value: loading ? "" : number(count("pending")), footer: `${number(missing)} required records outstanding` },
       { label: "Failing", value: loading ? "" : number(count("failing")), footer: "Verified once, now broken" },
@@ -227,7 +231,10 @@ export function SendingDomainsScreen() {
 
   const handleDelete = async (d) => {
     setDeleteTarget(null);
-    if (d.id === recordId) closeRecord();
+    if (d.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     await remove(d);
   };
 
@@ -236,7 +243,7 @@ export function SendingDomainsScreen() {
       target={deleteTarget}
       label={deleteTarget?.domain}
       noun="domain"
-      description="Campaigns can't send from it until it's added again. DNS records at your host aren't touched."
+      description="We stop checking its DNS records. The records at your host aren't touched, and sending isn't affected."
       onCancel={() => setDeleteTarget(null)}
       onConfirm={handleDelete}
     />

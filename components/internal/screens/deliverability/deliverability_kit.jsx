@@ -42,6 +42,7 @@ import {
   providerFor,
   relativeHost,
 } from "@/lib/deliverability/records";
+import { shown, shownDay } from "@/lib/settings/current_locale";
 
 // Shared looks, maps and helpers for the deliverability list + editor screens.
 export const PRIMARY_BUTTON = "bg-primary text-primary-foreground hover:bg-primary/90";
@@ -51,18 +52,17 @@ export const DANGER_ICON_BUTTON =
   "text-red-600 hover:bg-red-500/10 hover:text-red-600 dark:text-red-400 dark:hover:text-red-400";
 export const DELIVERABILITY_MANAGE = "campaign.deliverability.manage";
 
-export const number = (n) => Number(n || 0).toLocaleString("en-US");
+export const number = (n) => shown().number(n);
 export const plural = (n, word, many = `${word}s`) => `${number(n)} ${n === 1 ? word : many}`;
 
 export function formatDateTime(iso) {
   if (!iso) return "Never";
-  return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return shown().date(iso, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 export function formatDate(iso) {
   if (!iso) return "—";
-  const value = String(iso).length === 10 ? `${iso}T00:00:00Z` : iso;
-  return new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+  return String(iso).length === 10 ? shownDay(iso) : shown().date(iso);
 }
 
 export const DOMAIN_STATUS_MAP = {

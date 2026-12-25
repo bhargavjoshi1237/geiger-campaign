@@ -37,6 +37,7 @@ import {
 import { addListMembers, listMembershipsForContacts } from "@/lib/supabase/lists";
 import { createTag } from "@/lib/supabase/tags";
 import { recordConsents } from "@/lib/supabase/consents";
+import { apiPost } from "@/lib/api/client";
 import { isValidEmail, normalizeEmail } from "@/lib/audience/contact_model";
 import { downloadCsv, toCsv } from "@/lib/audience/csv";
 import {
@@ -90,6 +91,7 @@ import {
   number,
   plural,
 } from "./constants";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 
 const SORT_OPTIONS = [
   { value: "newest", label: "Newest first" },
@@ -400,6 +402,8 @@ export function ContactsScreen() {
       toast.error("Couldn't add the contact.");
       return false;
     }
+    // Webhooks and Slack hear about it; the contact is saved either way.
+    apiPost(`/api/projects/${projectId}/audience/contacts/${id}/created`, {});
     if (form.listId !== "none") await addListMembers(projectId, form.listId, [id], { status: form.status === "subscribed" ? "subscribed" : form.status, createdBy: user?.id ?? null });
     if (form.emailConsent && form.email) {
       await recordConsents(
@@ -487,7 +491,10 @@ export function ContactsScreen() {
     setDeleteTarget(null);
     setResult((prev) => ({ ...prev, rows: prev.rows.filter((c) => !ids.includes(c.id)), total: Math.max(0, prev.total - ids.length) }));
     setSelected((prev) => new Set([...prev].filter((id) => !ids.includes(id))));
-    if (ids.includes(recordId)) closeRecord();
+    if (ids.includes(recordId)) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteContacts(ids);
     if (!ok) toast.error("Couldn't delete — the contacts were restored.");
     else toast.success(targets.length === 1 ? `Deleted ${targets[0].name}.` : `Deleted ${plural(targets.length, "contact")}.`);

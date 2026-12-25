@@ -8,6 +8,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import { apiPost } from "@/lib/api/client";
@@ -205,12 +206,14 @@ function IpEditor({ record, plans, checks, canManage, checking, onBack, onSave, 
     const linked = plans.find((p) => p.id === warmupPlanId);
     // Linking an unfinished plan puts an in-use IP into warming.
     const status = draft.status !== "paused" && linked && planState(linked) !== "completed" ? "warming" : draft.status;
-    await onSave(record, { ...draft, warmupPlanId, status });
+    const saved = await onSave(record, { ...draft, warmupPlanId, status });
     setSaving(false);
+    if (saved) setDraft(toDraft(saved));
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={<h1 className="font-mono text-2xl font-semibold tracking-tight text-foreground md:text-3xl">{record.ip}</h1>}
       status={record.status}
@@ -472,7 +475,10 @@ export function DedicatedIpsScreen() {
   const handleDelete = async (ip) => {
     setDeleteTarget(null);
     setIps((rows) => rows.filter((r) => r.id !== ip.id));
-    if (ip.id === recordId) closeRecord();
+    if (ip.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteDedicatedIp(ip.id);
     if (!ok) {
       setIps((rows) => [ip, ...rows]);

@@ -9,15 +9,17 @@ import {
   applyEdgeChanges,
   applyNodeChanges,
   useReactFlow,
+  useStore,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useTheme } from "next-themes";
-import { GripVertical, Plus } from "lucide-react";
+import { GripVertical, Plus, X } from "lucide-react";
+import { Button } from "@geiger/ui";
 
 import { NODE_GROUPS, NODE_TYPES, defaultNodeConfig, nodeHandles } from "@/lib/automations/steps";
 import { NODE_WIDTH, ROW_HEIGHT, edgeId, getNode, graphEdges, graphNodes, handleOf, newNodeId, outlineGraph } from "@/lib/automations/graph";
 import { nodeTypes } from "./automation_nodes";
-import { CANVAS_FIT_VIEW, SNAP_SIZES, ZoomControls } from "./zoom_controls";
+import { CANVAS_FIT_BESIDE_PALETTE, CANVAS_FIT_VIEW, SNAP_SIZES, ZoomControls } from "./zoom_controls";
 import { NODE_META } from "../constants";
 
 const DND_MIME = "application/geiger-automation-node";
@@ -56,14 +58,37 @@ function placeNewNode(graph, selectedId, type) {
   return { graph: { ...graph, nodes: [...nodes, node], edges }, id };
 }
 
-function Palette({ onAdd }) {
+// On a narrow canvas the list would cover the steps, so it stays behind a button there.
+function Palette({ onAdd, compact }) {
+  const [open, setOpen] = useState(false);
   const onDragStart = (type) => (event) => {
     event.dataTransfer.setData(DND_MIME, type);
     event.dataTransfer.effectAllowed = "move";
   };
+  const add = (type) => {
+    onAdd(type);
+    setOpen(false);
+  };
+  if (compact && !open) {
+    return (
+      <Panel position="top-right">
+        <Button variant="outline" size="sm" className="border-border bg-surface-card text-foreground shadow-sm" onClick={() => setOpen(true)}>
+          <Plus className="h-4 w-4" /> Add step
+        </Button>
+      </Panel>
+    );
+  }
   return (
     <Panel position="top-right">
       <div className="w-52 rounded-xl border border-border bg-surface-card p-2 shadow-md">
+        {compact ? (
+          <div className="mb-1 flex items-center justify-between pl-1">
+            <span className="text-xs font-medium text-foreground">Add step</span>
+            <Button variant="ghost" size="icon-sm" className="h-6 w-6 text-text-secondary" aria-label="Close" onClick={() => setOpen(false)}>
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        ) : null}
         <div className="max-h-[56vh] space-y-2 overflow-y-auto">
           {PALETTE.map((group) => (
             <div key={group.key}>
@@ -76,7 +101,7 @@ function Palette({ onAdd }) {
                     type="button"
                     draggable
                     onDragStart={onDragStart(item.key)}
-                    onClick={() => onAdd(item.key)}
+                    onClick={() => add(item.key)}
                     title={`${item.description} Drag onto the canvas, or click to add after the selected step.`}
                     className="group flex w-full cursor-grab items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground active:cursor-grabbing"
                   >
@@ -101,6 +126,8 @@ function CanvasInner({ graph, onGraphChange, selectedId, onSelect, issuesByNode,
   const [snapSize, setSnapSize] = useState(SNAP_SIZES[1]);
   const [locked, setLocked] = useState(false);
   const frozen = readOnly || locked;
+  const wide = useStore((s) => s.width >= 480);
+  const fitOptions = wide && !frozen ? CANVAS_FIT_BESIDE_PALETTE : CANVAS_FIT_VIEW;
 
   const nodes = useMemo(
     () =>
@@ -218,7 +245,7 @@ function CanvasInner({ graph, onGraphChange, selectedId, onSelect, issuesByNode,
       minZoom={0.2}
       maxZoom={2}
       fitView
-      fitViewOptions={CANVAS_FIT_VIEW}
+      fitViewOptions={fitOptions}
       deleteKeyCode={frozen ? null : ["Backspace", "Delete"]}
       className="bg-background"
     >
@@ -231,8 +258,9 @@ function CanvasInner({ graph, onGraphChange, selectedId, onSelect, issuesByNode,
         locked={locked}
         onLockedChange={setLocked}
         showLock={!readOnly}
+        fitOptions={fitOptions}
       />
-      {frozen ? null : <Palette onAdd={addNode} />}
+      {frozen ? null : <Palette onAdd={addNode} compact={!wide} />}
     </ReactFlow>
   );
 }

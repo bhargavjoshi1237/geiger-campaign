@@ -1,4 +1,5 @@
 // Lookups and formatters for the acquisition screens (config, never row data).
+import { shown } from "@/lib/settings/current_locale";
 
 export const FORM_STATUS_MAP = {
   live: { label: "Live", variant: "success", dotClass: "bg-emerald-500 dark:bg-emerald-400" },
@@ -45,22 +46,23 @@ export const filterOptions = (allLabel, map) => [
 export const OUTLINE_BUTTON = "border-border bg-transparent text-muted-foreground hover:bg-surface-active hover:text-foreground";
 export const DESTRUCTIVE_ICON_BUTTON = "text-red-600 hover:bg-red-500/10 hover:text-red-600 dark:text-red-400 dark:hover:text-red-400";
 
-export const formatNumber = (n) => (Number(n) || 0).toLocaleString("en-US");
+export const formatNumber = (n) => shown().number(Number(n) || 0);
 
 // "12.5%" (one decimal under 10%), or "—" when there is nothing to divide by.
 export function percent(part, whole) {
   const p = Number(part) || 0;
   const w = Number(whole) || 0;
   if (!w) return "—";
-  const value = (p / w) * 100;
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)}%`;
+  // Views count once a minute per IP address, so several people behind one address could pass 100%.
+  const value = Math.min(100, (p / w) * 100);
+  return shown().percent(value, value < 10 ? 1 : 0);
 }
 
 export function formatDate(iso, { time = false } = {}) {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-US", {
+  return shown().date(d, {
     month: "short",
     day: "numeric",
     year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric",

@@ -25,10 +25,12 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
 import { listContacts } from "@/lib/supabase/contacts";
+import { getWorkspaceSettings } from "@/lib/supabase/workspace_settings";
 import {
   addListMembers,
   createList,
@@ -78,6 +80,7 @@ import {
   Switch,
 } from "@geiger/ui";
 import { CONTACT_STATUS_MAP, DESTRUCTIVE_BUTTON, DESTRUCTIVE_GHOST, MEMBER_STATUS_MAP, OUTLINE_BUTTON, formatDate, number, plural } from "./constants";
+import { shown } from "@/lib/settings/current_locale";
 
 const OPT_IN_FILTER_OPTIONS = [
   { value: "all", label: "All opt-in types" },
@@ -121,20 +124,20 @@ function GrowthValue({ net, pct }) {
     <span className={cn("inline-flex items-center gap-1 text-sm font-medium tabular-nums", up ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400")}>
       {up ? <TrendingUp className="h-3.5 w-3.5" /> : <TrendingDown className="h-3.5 w-3.5" />}
       {up ? "+" : "−"}{number(Math.abs(net))}
-      <span className="text-xs font-normal text-text-secondary">({up ? "+" : "−"}{Math.abs(pct).toFixed(1)}%)</span>
+      <span className="text-xs font-normal text-text-secondary">({up ? "+" : "−"}{shown().percent(Math.abs(pct))})</span>
     </span>
   );
 }
 
 const EMPTY_FORM = { name: "", description: "", doubleOptIn: false };
 
-function CreateListDialog({ open, onOpenChange, onCreate }) {
+function CreateListDialog({ open, onOpenChange, onCreate, doubleOptInDefault = false }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (open) setForm(EMPTY_FORM);
+    if (open) setForm({ ...EMPTY_FORM, doubleOptIn: doubleOptInDefault });
   }
 
   const submit = async () => {
@@ -162,7 +165,7 @@ function CreateListDialog({ open, onOpenChange, onCreate }) {
           <SettingsList className="rounded-lg border border-border bg-surface-card px-4 py-3">
             <SettingRow
               title="Require double opt-in"
-              description="Sign-ups from forms and the API stay pending until they confirm by email."
+              description="People who join through a form stay pending until they click the link in a confirmation email."
               checked={form.doubleOptIn}
               onCheckedChange={(v) => setForm((f) => ({ ...f, doubleOptIn: v }))}
             />
@@ -475,6 +478,7 @@ function ListEditor({ projectId, record, stats, canEdit, canDelete, onBack, onSa
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Lists", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -537,7 +541,7 @@ function ListEditor({ projectId, record, stats, canEdit, canDelete, onBack, onSa
               <SettingsList>
                 <SettingRow
                   title="Require double opt-in"
-                  description="Sign-ups from forms and the API stay pending until they confirm by email. Contacts you add by hand or import join straight away."
+                  description="People who join through a form stay pending until they click the link in a confirmation email. Contacts you add by hand or import join straight away."
                   control={<Switch checked={draft.doubleOptIn} disabled={!canEdit} onCheckedChange={set("doubleOptIn")} aria-label="Require double opt-in" />}
                 />
               </SettingsList>
@@ -562,6 +566,7 @@ export function ListsScreen() {
   const [createOpen, setCreateOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [now, setNow] = useState(0);
+  const [doubleOptInDefault, setDoubleOptInDefault] = useState(false);
   const { recordId, openRecord, closeRecord } = useWorkspaceUrl();
 
   const load = useCallback(
@@ -581,6 +586,17 @@ export function ListsScreen() {
       alive = false;
     };
   }, [load, projectId]);
+
+  // Settings > Advanced decides how a new list starts.
+  useEffect(() => {
+    let alive = true;
+    getWorkspaceSettings(projectId).then((settings) => {
+      if (alive) setDoubleOptInDefault(Boolean(settings?.advanced?.doubleOptInDefault));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
 
   const reloadMemberships = () =>
     listAllMemberships(projectId, { includeRemoved: true }).then((memberships) => {
@@ -683,7 +699,10 @@ export function ListsScreen() {
   const handleDelete = async (l) => {
     setDeleteTarget(null);
     setData((d) => ({ ...d, lists: d.lists.filter((x) => x.id !== l.id) }));
-    if (l.id === recordId) closeRecord();
+    if (l.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteList(l.id);
     if (!ok) {
       setData((d) => ({ ...d, lists: [l, ...d.lists] }));
@@ -841,7 +860,7 @@ export function ListsScreen() {
         </div>
       )}
 
-      <CreateListDialog open={createOpen} onOpenChange={setCreateOpen} onCreate={handleCreate} />
+      <CreateListDialog open={createOpen} onOpenChange={setCreateOpen} onCreate={handleCreate} doubleOptInDefault={doubleOptInDefault} />
       {deleteDialog}
     </MainScreenWrapper>
   );

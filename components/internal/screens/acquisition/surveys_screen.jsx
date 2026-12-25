@@ -12,6 +12,7 @@ import {
   Gauge,
   Inbox,
   LayoutTemplate,
+  Link2,
   Loader2,
   Pencil,
   Play,
@@ -23,6 +24,9 @@ import {
   Clock,
 } from "lucide-react";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
+import { sameData } from "@/lib/workspace/same_data";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
@@ -64,12 +68,20 @@ import { listContactsByIds } from "@/lib/supabase/contacts";
 import { getBrandKit } from "@/lib/supabase/brand_kits";
 import { getUser } from "@/lib/supabase/user";
 import { SURVEY_SETTINGS_DEFAULTS, publicSurveyView } from "@/lib/acquisition/models";
-import { SURVEY_KINDS, SURVEY_KIND_LABEL, summarizeQuestion, surveyHeadline, templateQuestions } from "@/lib/acquisition/surveys";
+import { SURVEY_KINDS, SURVEY_KIND_LABEL, SURVEY_TOKEN_TAG, answeredEmail, summarizeQuestion, surveyHeadline, templateQuestions } from "@/lib/acquisition/surveys";
+import { csvFileName, visitorCsv } from "@/lib/acquisition/csv";
+import { apiPost } from "@/lib/api/client";
+import { downloadCsv } from "@/lib/audience/csv";
+import { SYSTEM_MERGE_TAGS } from "@/lib/email/merge_tags";
 import { brandCssVars } from "@/lib/content/brand";
 import { SurveyForm } from "@/lib/acquisition/ui/survey_form";
 import { SurveyQuestionBuilder, surveyIssues } from "./survey_builder";
 import { DESTRUCTIVE_ICON_BUTTON, OUTLINE_BUTTON, SURVEY_STATUS_MAP, filterOptions, formatDate, formatNumber, relativeTime } from "./constants";
 import { ConfigNotice, CopyField, DeleteDialog, DistributionRow, copyText, useAcquisitionStatus } from "./shared";
+import { shown } from "@/lib/settings/current_locale";
+
+// Shown only once emails can fill the tag in; until then the link would be anonymous.
+const EMAIL_LINKS_READY = SYSTEM_MERGE_TAGS.some((tag) => tag.key === SURVEY_TOKEN_TAG);
 
 const KIND_TONE = { nps: "purple", csat: "info", poll: "warning", feedback: "neutral" };
 
@@ -99,17 +111,38 @@ const toDraft = (s) => ({
 
 const answerText = (value) => (Array.isArray(value) ? value.join("; ") : value == null ? "" : String(value));
 
-const responsesCsv = (rows, questions) => {
-  const esc = (v) => {
-    const s = v == null ? "" : String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const header = ["submitted_at", "contact_id", ...questions.map((q) => q.label || q.id), "utm_source", "utm_medium", "utm_campaign", "source_url"];
-  const lines = rows.map((r) =>
-    [r.createdAt, r.contactId, ...questions.map((q) => answerText(r.answers?.[q.id])), r.utm?.source, r.utm?.medium, r.utm?.campaign, r.sourceUrl].map(esc).join(","),
-  );
-  return [header.map(esc).join(","), ...lines].join("\n");
+// `people` maps contact id -> contact, for the responses we can put a name to.
+const responsesCsv = (rows, questions, people) => {
+  const header = ["submitted_at", "contact_name", "contact_email", "contact_id", ...questions.map((q) => q.label || q.id), "utm_source", "utm_medium", "utm_campaign", "source_url"];
+  const lines = rows.map((r) => [
+    r.createdAt,
+    people[r.contactId]?.name,
+    people[r.contactId]?.email,
+    r.contactId,
+    ...questions.map((q) => answerText(r.answers?.[q.id])),
+    r.utm?.source,
+    r.utm?.medium,
+    r.utm?.campaign,
+    r.sourceUrl,
+  ]);
+  return visitorCsv([header, ...lines]);
 };
+
+const byId = (rows) => Object.fromEntries((rows || []).map((c) => [c.id, c]));
+
+// Who gave a response: the contact it belongs to, else the address they typed, else nobody we know.
+function Respondent({ response, questions, contact }) {
+  const typed = answeredEmail(questions, response.answers);
+  if (!response.contactId && !typed) return <span className="text-text-secondary">Anonymous</span>;
+  const title = response.contactId ? contact?.name || contact?.email || "A contact" : typed;
+  const detail = !response.contactId ? "Not in your contacts" : response.matchedBy === "email" ? `Typed ${typed || contact?.email}` : contact?.email;
+  return (
+    <div className="flex min-w-0 flex-col">
+      <span className="truncate text-foreground">{title}</span>
+      {detail && detail !== title ? <span className="truncate text-xs text-text-secondary">{detail}</span> : null}
+    </div>
+  );
+}
 
 function CreateSurveyDialog({ open, onOpenChange, onCreate, pending }) {
   const empty = { name: "", kind: "nps" };
@@ -198,7 +231,7 @@ function QuestionResult({ question, index, responses }) {
       </div>
     );
   } else if (summary.type === "rating") {
-    headline = `${summary.average.toFixed(1)} / ${summary.max}`;
+    headline = `${shown().number(summary.average, { maximumFractionDigits: 1 })} / ${summary.max}`;
     body = (
       <div className="space-y-2">
         {[...summary.counts].reverse().map((c) => (
@@ -245,7 +278,7 @@ function QuestionResult({ question, index, responses }) {
 }
 
 function ResponsesTable({ projectId, responses, questions }) {
-  const [names, setNames] = useState({});
+  const [people, setPeople] = useState({});
   const ids = useMemo(() => [...new Set(responses.map((r) => r.contactId).filter(Boolean))], [responses]);
   const scored = questions.find((q) => q.type === "nps" || q.type === "rating");
   const firstText = questions.find((q) => q.type === "text");
@@ -254,7 +287,7 @@ function ResponsesTable({ projectId, responses, questions }) {
     if (!ids.length) return undefined;
     let cancelled = false;
     listContactsByIds(projectId, ids).then((rows) => {
-      if (!cancelled) setNames(Object.fromEntries((rows || []).map((c) => [c.id, c.name])));
+      if (!cancelled) setPeople(byId(rows));
     });
     return () => {
       cancelled = true;
@@ -263,7 +296,7 @@ function ResponsesTable({ projectId, responses, questions }) {
 
   const columns = [
     { key: "at", header: "Submitted", className: "whitespace-nowrap text-muted-foreground", render: (r) => formatDate(r.createdAt, { time: true }) },
-    { key: "who", header: "Respondent", render: (r) => (r.contactId ? <span className="text-foreground">{names[r.contactId] || "Known contact"}</span> : <span className="text-text-secondary">Anonymous</span>) },
+    { key: "who", header: "Respondent", render: (r) => <Respondent response={r} questions={questions} contact={people[r.contactId]} /> },
     scored && { key: "score", header: scored.type === "nps" ? "Score" : "Rating", className: "tabular-nums text-foreground", render: (r) => answerText(r.answers?.[scored.id]) || "—" },
     firstText && { key: "comment", header: "Comment", render: (r) => <span className="line-clamp-1 max-w-[360px] text-text-secondary">{answerText(r.answers?.[firstText.id]) || "—"}</span> },
     { key: "source", header: "Source", className: "whitespace-nowrap font-mono text-xs text-text-secondary", render: (r) => r.utm?.source || "—" },
@@ -283,13 +316,63 @@ function ResponsesTable({ projectId, responses, questions }) {
   );
 }
 
+// A link that belongs to one contact, for sending by hand.
+function PersonalLink({ projectId, surveyId }) {
+  const [email, setEmail] = useState("");
+  const [link, setLink] = useState(null);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+
+  const create = async (event) => {
+    event.preventDefault();
+    if (!email.trim() || pending) return;
+    setPending(true);
+    const res = await apiPost(`/api/projects/${projectId}/acquisition/surveys/${surveyId}/contact-link`, { email: email.trim() });
+    setPending(false);
+    setLink(res.ok ? res.data : null);
+    setError(res.ok ? "" : res.error || "Couldn't create the link.");
+  };
+
+  return (
+    <SectionCard title="Link for one person" description="Answers through it show up under their name, so send it only to them.">
+      <form onSubmit={create} className="flex flex-col gap-2 sm:flex-row">
+        <Input
+          type="email"
+          value={email}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            setLink(null);
+            setError("");
+          }}
+          placeholder="Their email address"
+          aria-label="Contact's email address"
+        />
+        <Button type="submit" variant="outline" className={OUTLINE_BUTTON} disabled={!email.trim() || pending}>
+          {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />} Get link
+        </Button>
+      </form>
+      {error ? (
+        <p role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">
+          {error}
+        </p>
+      ) : null}
+      {link ? (
+        <div className="mt-3">
+          <CopyField value={link.url} copyMessage="Personal link copied." hint={`For ${link.name}.`} />
+        </div>
+      ) : null}
+    </SectionCard>
+  );
+}
+
 function SurveyEditor({ record, projectId, brand, status, baseUrl, canEdit, onBack, onSave, onDelete }) {
   const [draft, setDraft] = useState(() => toDraft(record));
   const [saving, setSaving] = useState(false);
   const [responses, setResponses] = useState(null);
+  const [exporting, setExporting] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
   const setS = (key) => (value) => setDraft((d) => ({ ...d, settings: { ...d.settings, [key]: value } }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record));
+  const dirty = !sameData(draft, toDraft(record));
   const primary = PRIMARY_ACTION[record.status] || PRIMARY_ACTION.draft;
   const s = draft.settings;
 
@@ -312,34 +395,38 @@ function SurveyEditor({ record, projectId, brand, status, baseUrl, canEdit, onBa
     const next = { ...draft, ...patch, name: draft.name.trim() || "Untitled survey" };
     if ((patch.status === "live" || (record.status === "live" && !patch.status)) && issues.length) {
       toast.error(issues[0]);
-      return;
+      return false;
     }
     setSaving(true);
     const ok = await onSave(record.id, next, message);
     setSaving(false);
     if (ok) setDraft(toDraft({ ...record, ...next }));
+    return ok;
   };
+  const unsaved = useUnsavedChanges(dirty && canEdit, { description: "Your edits to this survey haven't been saved.", onSave: () => save() });
 
-  const exportCsv = () => {
-    if (!responses?.length) return;
-    const blob = new Blob([responsesCsv(responses, record.questions)], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${(record.name || "survey").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-responses.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const exportCsv = async () => {
+    setExporting(true);
+    const rows = await listSurveyResponses(projectId, { surveyId: record.id, limit: 50000 });
+    const contacts = rows ? await listContactsByIds(projectId, rows.map((r) => r.contactId)) : null;
+    setExporting(false);
+    if (!rows || !contacts) {
+      toast.error("Couldn't export the responses.");
+      return;
+    }
+    downloadCsv(csvFileName(record.name, "responses"), responsesCsv(rows, record.questions, byId(contacts)));
   };
 
   const results = [
     { label: "Responses", value: record.responseCount ? formatNumber(record.responseCount) : "—", icon: Inbox, hint: record.responseCount ? "Completed so far" : "No responses yet" },
-    { label: headline?.label === "NPS" ? "Net Promoter Score" : "Average rating", value: headline ? headline.display : "—", icon: Gauge, hint: headline ? "Across all responses" : "No scored question answered yet" },
+    { label: headline?.label === "NPS" ? "Net Promoter Score" : "Average rating", value: headline ? headline.display.replace(/ NPS$/, "") : "—", icon: Gauge, hint: !headline ? "No scored question answered yet" : responses.length < record.responseCount ? `From the latest ${formatNumber(responses.length)} responses` : "Across all responses" },
     { label: "Last response", value: record.lastResponseAt ? relativeTime(record.lastResponseAt) : "—", icon: Clock, hint: record.lastResponseAt ? formatDate(record.lastResponseAt, { time: true }) : "Waiting for the first one" },
   ];
 
   return (
     <EditorShell
-      back={{ label: "Back", onClick: onBack }}
+      back={{ label: "Back", onClick: () => unsaved.guard(onBack) }}
+      after={unsaved.dialog}
       title={
         <InlineTitleInput
           value={draft.name}
@@ -396,8 +483,8 @@ function SurveyEditor({ record, projectId, brand, status, baseUrl, canEdit, onBa
                     bare
                     title="Recent responses"
                     action={
-                      <Button size="sm" variant="outline" className={OUTLINE_BUTTON} disabled={!responses.length} onClick={exportCsv}>
-                        <Download className="h-3.5 w-3.5" /> Export CSV
+                      <Button size="sm" variant="outline" className={OUTLINE_BUTTON} disabled={!responses.length || exporting} onClick={exportCsv}>
+                        {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} Export CSV
                       </Button>
                     }
                   >
@@ -409,7 +496,7 @@ function SurveyEditor({ record, projectId, brand, status, baseUrl, canEdit, onBa
           ) : null}
 
           {active === "questions" ? (
-            <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
+            <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
               <div className="space-y-4">
                 {issues.length ? (
                   <ConfigNotice title="Before this survey can go live">
@@ -476,11 +563,11 @@ function SurveyEditor({ record, projectId, brand, status, baseUrl, canEdit, onBa
                 </ConfigNotice>
               ) : null}
               {status && !status.ingestConfigured ? (
-                <ConfigNotice title="Responses can't be received on this deployment">Set SUPABASE_SERVICE_ROLE_KEY on the server so public responses can be stored.</ConfigNotice>
+                <ConfigNotice title="Responses can't be received yet">Public surveys aren&apos;t switched on for this workspace yet.</ConfigNotice>
               ) : null}
               <SectionCard
                 title="Hosted survey"
-                description="Answers through this link are anonymous unless it carries a signed contact token (?gc=…), which ties them to the contact."
+                description="One link for everyone. Answers are anonymous unless the survey asks for an email address or the visitor signed up through one of your forms."
                 action={
                   hostedUrl ? (
                     <Button size="sm" variant="outline" className={OUTLINE_BUTTON} asChild>
@@ -492,6 +579,15 @@ function SurveyEditor({ record, projectId, brand, status, baseUrl, canEdit, onBa
                 }
               >
                 <CopyField value={hostedUrl} copyMessage="Survey link copied." />
+              </SectionCard>
+              {EMAIL_LINKS_READY ? (
+                <SectionCard title="Link for emails" description="Put this behind a button or link in a campaign or automation. Each person gets their own link, so you see who answered.">
+                  <CopyField value={hostedUrl ? `${hostedUrl}?gc={{${SURVEY_TOKEN_TAG}}}` : ""} copyMessage="Email link copied." />
+                </SectionCard>
+              ) : null}
+              {canEdit ? <PersonalLink projectId={projectId} surveyId={record.id} /> : null}
+              <SectionCard title="Embed on your site" description="Paste where the survey should appear. It sizes itself to fit.">
+                <CopyField value={baseUrl ? `<div data-geiger-survey="${record.id}"></div>\n<script src="${baseUrl}/embed/v1.js" async></script>` : ""} copyMessage="Embed code copied." />
               </SectionCard>
               <SectionCard title="Track where answers come from" description="Add UTM tags to the link you share and each response records its source.">
                 <CopyField value={hostedUrl ? `${hostedUrl}?utm_source=newsletter&utm_medium=email&utm_campaign=${encodeURIComponent(record.name.toLowerCase().replace(/[^a-z0-9]+/g, "_"))}` : ""} copyMessage="Tagged link copied." />
@@ -647,7 +743,10 @@ export function SurveysScreen() {
       return;
     }
     setSurveys((p) => p.filter((x) => x.id !== s.id));
-    if (recordId === s.id) closeRecord();
+    if (recordId === s.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success(`Deleted "${s.name}".`);
   };
 

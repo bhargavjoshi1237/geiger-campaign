@@ -23,6 +23,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import {
@@ -56,14 +57,14 @@ import {
   Textarea,
   Toolbar,
 } from "@geiger/ui";
-import { createCompany, listCompanies, softDeleteCompany, updateCompany } from "@/lib/supabase/companies";
+import { createCompany, listCompanies, listCompanyContacts, softDeleteCompany, updateCompany } from "@/lib/supabase/companies";
 import { createDeal, listDeals } from "@/lib/supabase/deals";
 import { listPipelines } from "@/lib/supabase/pipelines";
-import { listContacts } from "@/lib/supabase/contacts";
+import { countContacts } from "@/lib/supabase/contacts";
 import { updateCompanyContacts } from "@/lib/crm/api";
 import { COMPANY_SIZES, INDUSTRIES } from "@/lib/crm/constants";
 import { isFreeMailDomain, normalizeDomain } from "@/lib/crm/domains";
-import { formatMoney, moneySummary } from "@/lib/crm/format";
+import { useCrmFormat } from "./use_crm_format";
 import {
   DeleteDialog,
   OUTLINE_BTN,
@@ -270,6 +271,7 @@ function CompanyContacts({ company, contacts, index, canEdit, onLink, onUnlink, 
 }
 
 function CompanyDeals({ deals, pipelines, canEdit, onNewDeal }) {
+  const { formatMoney } = useCrmFormat();
   const { openRecordInTab } = useWorkspaceUrl();
   const byId = useMemo(() => new Map(pipelines.map((p) => [p.id, p])), [pipelines]);
   const columns = [
@@ -388,6 +390,7 @@ function CompanyEditor({
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Companies", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -531,7 +534,9 @@ export function CompaniesScreen() {
 
   const [companies, setCompanies] = useState([]);
   const [deals, setDeals] = useState([]);
+  // Contacts that belong to a company, plus any a picker has found.
   const [contacts, setContacts] = useState([]);
+  const [contactTotal, setContactTotal] = useState(null);
   const [pipelines, setPipelines] = useState([]);
   const [loadedFor, setLoadedFor] = useState(null);
 
@@ -543,13 +548,14 @@ export function CompaniesScreen() {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([listCompanies(projectId), listDeals(projectId), listContacts(projectId), listPipelines(projectId)]).then(
-      ([companyRows, dealRows, contactRows, pipelineRows]) => {
+    Promise.all([listCompanies(projectId), listDeals(projectId), listCompanyContacts(projectId), listPipelines(projectId), countContacts(projectId)]).then(
+      ([companyRows, dealRows, contactRows, pipelineRows, total]) => {
         if (!alive) return;
         if (companyRows === null) toast.error("Couldn't load companies.");
         setCompanies(companyRows ?? []);
         setDeals(dealRows ?? []);
         setContacts(contactRows ?? []);
+        setContactTotal(total);
         setPipelines(pipelineRows ?? []);
         setLoadedFor(projectId);
       },
@@ -560,7 +566,8 @@ export function CompaniesScreen() {
   }, [projectId]);
 
   const loading = loadedFor !== projectId;
-  const index = useRecordIndex({ deals, companies, contacts });
+  const index = useRecordIndex({ projectId, deals, companies, contacts, setContacts });
+  const { count, countStat, moneySummary } = useCrmFormat();
 
   const rollup = useMemo(() => {
     const map = new Map(companies.map((c) => [c.id, { contacts: 0, open: [], won: 0 }]));
@@ -592,12 +599,12 @@ export function CompaniesScreen() {
     const linked = contacts.filter((c) => ids.has(c.companyId)).length;
     const value = moneySummary(openDeals, (d) => d.value);
     return [
-      { label: "Companies", value: companies.length.toLocaleString("en-US"), footer: `${new Set(companies.map((c) => c.industry).filter(Boolean)).size} industries` },
-      { label: "With open deals", value: withOpen.toLocaleString("en-US"), footer: `${openDeals.length} open deals` },
+      { label: "Companies", value: countStat(companies.length), footer: `${new Set(companies.map((c) => c.industry).filter(Boolean)).size} industries` },
+      { label: "With open deals", value: countStat(withOpen), footer: `${count(openDeals.length)} open deals` },
       { label: "Open pipeline", value: value.value, footer: value.footer || "Across all companies" },
-      { label: "Linked contacts", value: linked.toLocaleString("en-US"), footer: `${contacts.length ? Math.round((linked / contacts.length) * 100) : 0}% of all contacts` },
+      { label: "Linked contacts", value: countStat(linked), footer: contactTotal ? `${Math.round((linked / contactTotal) * 100)}% of all contacts` : "" },
     ];
-  }, [companies, deals, contacts, rollup]);
+  }, [companies, deals, contacts, contactTotal, rollup, count, countStat, moneySummary]);
 
   const pager = usePagination(filtered, { resetKey: `${query}|${industryFilter}|${ownerFilter}` });
 
@@ -621,7 +628,7 @@ export function CompaniesScreen() {
       setContacts((prev) => prev.map((c) => (ids.includes(c.id) ? { ...c, companyId } : c)));
       return;
     }
-    listContacts(projectId).then((rows) => rows && setContacts(rows));
+    listCompanyContacts(projectId).then((rows) => rows && setContacts(rows));
   };
 
   const handleCreate = async (input) => {
@@ -681,7 +688,10 @@ export function CompaniesScreen() {
   const handleDelete = async (company) => {
     setDeleteTarget(null);
     setCompanies((prev) => prev.filter((c) => c.id !== company.id));
-    if (recordId === company.id) closeRecord();
+    if (recordId === company.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (!(await softDeleteCompany(company.id))) {
       setCompanies((prev) => [company, ...prev]);
       toast.error("Couldn't delete the company.");
@@ -761,7 +771,7 @@ export function CompaniesScreen() {
     },
     { key: "industry", header: "Industry", className: "text-muted-foreground", render: (c) => c.industry || "—" },
     { key: "size", header: "Size", className: "whitespace-nowrap tabular-nums text-muted-foreground", render: (c) => c.size || "—" },
-    { key: "contacts", header: "Contacts", align: "right", className: "tabular-nums text-foreground", render: (c) => (rollup.get(c.id)?.contacts || 0).toLocaleString("en-US") },
+    { key: "contacts", header: "Contacts", align: "right", className: "tabular-nums text-foreground", render: (c) => count(rollup.get(c.id)?.contacts || 0) },
     {
       key: "deals",
       header: "Open deals",
@@ -769,7 +779,7 @@ export function CompaniesScreen() {
       className: "whitespace-nowrap tabular-nums text-foreground",
       render: (c) => {
         const openList = rollup.get(c.id)?.open || [];
-        return openList.length ? `${openList.length} · ${moneySummary(openList, (d) => d.value).value}` : <span className="text-text-tertiary">—</span>;
+        return openList.length ? `${openList.length} · ${moneySummary(openList, (d) => d.value).text}` : <span className="text-text-tertiary">—</span>;
       },
     },
     { key: "owner", header: "Owner", className: "whitespace-nowrap text-muted-foreground", render: (c) => <PersonChip name={personName(byId, c.ownerId, me)} /> },

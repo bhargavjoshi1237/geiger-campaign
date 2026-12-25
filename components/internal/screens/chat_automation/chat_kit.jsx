@@ -37,6 +37,7 @@ import { setChatStatus } from "@/lib/chat/api";
 import { CHAT_CHANNELS, DEFAULT_HANDOVER_LABEL, QUICK_REPLY_TITLE_MAX, guardrailsFor, quietHoursState } from "@/lib/chat/rules";
 import { MATCH_MODES, matchKeyword, personalize } from "@/lib/chat/matching";
 import { CHANNEL_META, CHAT_EDIT } from "./constants";
+import { shown } from "@/lib/settings/current_locale";
 
 // Shared pieces for the Chat Automation screens: permissions, connected social accounts, channel / keyword /
 // reply / button editors, the DM preview, the guardrail panel (each rule with the platform policy it
@@ -596,7 +597,7 @@ export function FunnelBars({ steps = [] }) {
               <div className="h-full rounded-full bg-foreground/70" style={{ width: `${width}%` }} />
             </div>
             <div className="w-28 text-right">
-              <span className="text-sm font-semibold tabular-nums text-foreground">{value.toLocaleString("en-US")}</span>
+              <span className="text-sm font-semibold tabular-nums text-foreground">{shown().number(value)}</span>
               {prev != null ? (
                 <span className="ml-2 text-xs tabular-nums text-text-tertiary">{prev ? `${Math.round((value / prev) * 100)}%` : "—"}</span>
               ) : null}

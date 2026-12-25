@@ -1,5 +1,6 @@
 import { messagingWindow } from "@/lib/inbox/window";
 import { CHANNEL_META, SOCIAL_NETWORKS } from "@/lib/social/accounts/catalog";
+import { shown } from "@/lib/settings/current_locale";
 
 // Pure view helpers for the social channel screens: health summaries, token/webhook labels, messaging-window
 // state per conversation and relative time copy. `now` is always passed in so render stays pure.
@@ -32,12 +33,12 @@ export function untilLabel(iso, now) {
 
 export function formatDate(iso) {
   if (!iso) return "—";
-  return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return shown().date(iso);
 }
 
 export function formatDateTime(iso) {
   if (!iso) return "—";
-  return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return shown().date(iso, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 export const HEALTH_MAP = {

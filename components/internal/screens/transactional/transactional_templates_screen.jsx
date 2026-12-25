@@ -26,6 +26,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useCan } from "@/context/rbac-context";
 import { apiPost } from "@/lib/api/client";
 import { getUser } from "@/lib/supabase/user";
@@ -37,7 +38,8 @@ import {
   softDeleteTransactionalTemplate,
   updateTransactionalTemplate,
 } from "@/lib/supabase/transactional_templates";
-import { detectVariables, renderTransactional, sampleData } from "@/lib/channels/transactional_render";
+import { getBrandKit } from "@/lib/supabase/brand_kits";
+import { blocksToHtml, detectVariables, renderTransactional, sampleData } from "@/lib/channels/transactional_render";
 import {
   Button,
   Checkbox,
@@ -81,6 +83,7 @@ import {
   formatRelative,
   useNow,
 } from "@/components/internal/screens/channels/channels_kit";
+import { shown } from "@/lib/settings/current_locale";
 
 // Transactional email templates referenced by `key` from POST /api/v1/messages. HTML with merge tags, or
 // an Email Builder block document copied from a campaign; the variable schema documents and validates
@@ -316,14 +319,14 @@ function curlFor(url, draft) {
   -d '${body}'`;
 }
 
-function TemplateEditor({ record, projectId, canManage, now, apiUrl, onBack, onSave, onDelete, onTest }) {
+function TemplateEditor({ record, projectId, brand, canManage, now, apiUrl, onBack, onSave, onDelete, onTest }) {
   const [draft, setDraft] = useState(() => toDraft(record));
   const [saving, setSaving] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
   const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record));
   const locked = !canManage;
-  const preview = useMemo(() => renderTransactional(draft, sampleData(draft)), [draft]);
+  const preview = useMemo(() => renderTransactional(draft, sampleData(draft), { brand }), [draft, brand]);
 
   const save = async () => {
     if (!draft.name.trim() || !draft.key) {
@@ -331,13 +334,14 @@ function TemplateEditor({ record, projectId, canManage, now, apiUrl, onBack, onS
       return;
     }
     if (draft.fromEmail && !EMAIL.test(draft.fromEmail)) {
-      toast.error("The from address isn't a valid email.");
+      toast.error("The reply-to address isn't a valid email.");
       return;
     }
     const contentChanged = CONTENT_KEYS.some((k) => JSON.stringify(draft[k]) !== JSON.stringify(record[k]));
     setSaving(true);
-    await onSave(record.id, { ...draft, name: draft.name.trim(), version: contentChanged ? record.version + 1 : record.version });
+    const saved = await onSave(record.id, { ...draft, name: draft.name.trim(), version: contentChanged ? record.version + 1 : record.version });
     setSaving(false);
+    if (saved) setDraft(toDraft(saved));
   };
 
   const detect = () => {
@@ -358,12 +362,16 @@ function TemplateEditor({ record, projectId, canManage, now, apiUrl, onBack, onS
     toast.success(`Copied the design from “${campaign.name}”. Save to keep it.`);
   };
   const convertToHtml = () => {
-    setDraft((d) => ({ ...d, format: "html", html: renderTransactional({ ...d, format: "blocks" }, {}).html }));
-    toast.success("Converted to HTML — merge tags stay in place.");
+    const { html, conditional } = blocksToHtml(draft.content, { brand });
+    setDraft((d) => ({ ...d, format: "html", html }));
+    toast.success("Converted to HTML. Your merge tags are still in it.", {
+      description: conditional ? `${conditional} block${conditional === 1 ? "" : "s"} with a display rule will now show to everyone.` : undefined,
+    });
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -391,9 +399,11 @@ function TemplateEditor({ record, projectId, canManage, now, apiUrl, onBack, onS
               <Trash2 className="h-4 w-4" />
             </Button>
           ) : null}
-          <Button variant="outline" className={OUTLINE_BUTTON} disabled={dirty} onClick={() => onTest(record)}>
-            <Send className="h-4 w-4" /> Send test
-          </Button>
+          {canManage ? (
+            <Button variant="outline" className={OUTLINE_BUTTON} disabled={dirty} onClick={() => onTest(record)}>
+              <Send className="h-4 w-4" /> Send test
+            </Button>
+          ) : null}
           {canManage ? (
             <Button variant="outline" className={OUTLINE_BUTTON} disabled={!dirty || saving} onClick={save}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Save
@@ -422,7 +432,7 @@ function TemplateEditor({ record, projectId, canManage, now, apiUrl, onBack, onS
                 <Field label="From name" htmlFor="te-fname" hint="Optional — falls back to the Email channel's default sender.">
                   <Input id="te-fname" value={draft.fromName} disabled={locked} onChange={(e) => set("fromName")(e.target.value)} placeholder="Halcyon Studio" />
                 </Field>
-                <Field label="From address" htmlFor="te-femail">
+                <Field label="Reply-to address" htmlFor="te-femail" hint="Email leaves from Geiger's shared address with your name on it. Answers go here.">
                   <Input id="te-femail" type="email" value={draft.fromEmail} disabled={locked} onChange={(e) => set("fromEmail")(e.target.value.trim())} placeholder="receipts@halcyon.studio" />
                 </Field>
               </div>
@@ -581,6 +591,7 @@ export function TransactionalTemplatesScreen() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [testTarget, setTestTarget] = useState(null);
   const [myEmail, setMyEmail] = useState("");
+  const [brand, setBrand] = useState({});
   const { recordId, openRecord, closeRecord, projectId } = useWorkspaceUrl();
   const { status } = useChannelStatus();
   const canManage = useCan(TRANSACTIONAL_MANAGE);
@@ -598,6 +609,7 @@ export function TransactionalTemplatesScreen() {
       setDeliveries(sends ?? []);
       setLoading(false);
     });
+    getBrandKit(projectId).then((kit) => alive && setBrand(kit || {}));
     getUser().then((u) => alive && setMyEmail(u?.email || ""));
     return () => {
       alive = false;
@@ -623,10 +635,10 @@ export function TransactionalTemplatesScreen() {
   const stats = useMemo(() => {
     const failed = deliveries.filter((d) => ["failed", "bounced", "not_sent"].includes(d.status)).length;
     return [
-      { label: "Templates", value: templates.length.toLocaleString("en-US") },
-      { label: "Active", value: templates.filter((t) => t.status === "active").length.toLocaleString("en-US"), footer: "callable from the API" },
-      { label: "API sends", value: deliveries.length.toLocaleString("en-US"), footer: "last 30 days" },
-      { label: "Failed", value: failed.toLocaleString("en-US"), footer: deliveries.length ? `${Math.round((failed / deliveries.length) * 100)}% of sends` : "no sends yet" },
+      { label: "Templates", value: shown().number(templates.length) },
+      { label: "Active", value: shown().number(templates.filter((t) => t.status === "active").length), footer: "callable from the API" },
+      { label: "API sends", value: shown().number(deliveries.length), footer: "last 30 days" },
+      { label: "Failed", value: shown().number(failed), footer: deliveries.length ? `${Math.round((failed / deliveries.length) * 100)}% of sends` : "no sends yet" },
     ];
   }, [templates, deliveries]);
 
@@ -669,10 +681,11 @@ export function TransactionalTemplatesScreen() {
     if (!saved) {
       setTemplates((prev) => prev.map((t) => (t.id === id ? previous : t)));
       toast.error("Couldn't save — the API key may already be used by another template.");
-      return;
+      return null;
     }
     replace(saved);
     toast.success("Template saved.");
+    return saved;
   };
 
   const handleDuplicate = async (t) => {
@@ -702,7 +715,10 @@ export function TransactionalTemplatesScreen() {
   const handleDelete = async (t) => {
     setDeleteTarget(null);
     setTemplates((prev) => prev.filter((x) => x.id !== t.id));
-    if (t.id === recordId) closeRecord();
+    if (t.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (!(await softDeleteTransactionalTemplate(t.id))) {
       setTemplates((prev) => [t, ...prev]);
       return toast.error("Couldn't delete the template.");
@@ -736,6 +752,7 @@ export function TransactionalTemplatesScreen() {
           key={`${open.id}:${open.updatedAt}`}
           record={open}
           projectId={projectId}
+          brand={brand}
           canManage={canManage}
           now={now}
           apiUrl={status?.urls?.messagesApi}
@@ -775,7 +792,7 @@ export function TransactionalTemplatesScreen() {
     { key: "category", header: "Category", render: (t) => <Badge variant={CATEGORIES[t.category]?.tone || "neutral"}>{CATEGORIES[t.category]?.label || t.category}</Badge> },
     { key: "format", header: "Format", className: "whitespace-nowrap text-muted-foreground", render: (t) => (t.format === "blocks" ? "Blocks" : "HTML") },
     { key: "status", header: "Status", className: "whitespace-nowrap", render: (t) => <StatusPill status={t.status} map={STATUS_MAP} /> },
-    { key: "sends", header: "Sends (30d)", align: "right", className: "tabular-nums text-muted-foreground", render: (t) => (sendsByTemplate.get(t.id) || 0).toLocaleString("en-US") },
+    { key: "sends", header: "Sends (30d)", align: "right", className: "tabular-nums text-muted-foreground", render: (t) => shown().number(sendsByTemplate.get(t.id) || 0) },
     { key: "updated", header: "Updated", className: "whitespace-nowrap text-muted-foreground", render: (t) => `v${t.version} · ${formatRelative(t.updatedAt, now)}` },
     {
       key: "actions",
@@ -786,7 +803,7 @@ export function TransactionalTemplatesScreen() {
           label={`Actions for ${t.name}`}
           items={[
             { label: "Edit", icon: Pencil, onSelect: () => openRecord(t.id) },
-            { label: "Send test", icon: Send, onSelect: () => setTestTarget(t) },
+            canManage && { label: "Send test", icon: Send, onSelect: () => setTestTarget(t) },
             canManage && { label: "Duplicate", icon: Copy, onSelect: () => handleDuplicate(t) },
             canManage &&
               (t.status === "active"

@@ -30,7 +30,8 @@ import {
 import { listActivities } from "@/lib/supabase/crm_activities";
 import { CURRENCIES, DEAL_STATUS_MAP } from "@/lib/crm/constants";
 import { dealProbability, resolveStage, weightedValue } from "@/lib/crm/forecast";
-import { daysBetween, formatDate, formatDateTime, formatDays, formatMoney } from "@/lib/crm/format";
+import { daysBetween, formatDays } from "@/lib/crm/format";
+import { useCrmFormat } from "./use_crm_format";
 import {
   OUTLINE_BTN,
   PRIMARY_BTN,
@@ -94,6 +95,7 @@ function StageSelect({ pipeline, value, onChange, disabled, id }) {
 
 // Shared fields for create + edit. `set(key)(value)` updates the draft.
 function DealFields({ draft, set, pipelines, index, people, me, campaigns, disabled, idPrefix }) {
+  const { currency: home } = useCrmFormat();
   const pipeline = pipelines.find((p) => p.id === draft.pipelineId) || null;
   const changePipeline = (id) => {
     set("pipelineId")(id);
@@ -123,7 +125,7 @@ function DealFields({ draft, set, pipelines, index, people, me, campaigns, disab
           <Select value={draft.currency} onValueChange={set("currency")} disabled={disabled}>
             <SelectTrigger className="w-24 shrink-0" aria-label="Currency"><SelectValue /></SelectTrigger>
             <SelectContent>
-              {CURRENCIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+              {[...new Set([home, draft.currency, ...CURRENCIES])].map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>
@@ -207,10 +209,11 @@ export function CreateDealDialog({ open, onOpenChange, onCreate, pipelines, inde
 }
 
 function CreateDealForm({ onClose, onCreate, pipelines, index, people, me, campaigns, defaults }) {
+  const { currency: home } = useCrmFormat();
   const [draft, setDraft] = useState(() => {
     const pipeline = pipelines.find((p) => p.id === defaults.pipelineId) || pipelines.find((p) => p.isDefault) || pipelines[0];
     return {
-      ...toDraft({ value: "", currency: "USD", ownerId: me?.id || null, companyId: defaults.companyId, contactId: defaults.contactId }),
+      ...toDraft({ value: "", currency: home, ownerId: me?.id || null, companyId: defaults.companyId, contactId: defaults.contactId }),
       value: "",
       pipelineId: pipeline?.id || "",
       stageId: pipeline?.stages?.[0]?.id || "",
@@ -284,6 +287,7 @@ function historyEntries(rows, pipelines) {
 
 // Stage history replayed from the deal's stage_change / system activities.
 function DealHistory({ projectId, deal, pipelines, byId, me }) {
+  const { formatDateTime } = useCrmFormat();
   const [rows, setRows] = useState([]);
   const [loadedFor, setLoadedFor] = useState(null);
   const key = `${deal.id}:${deal.updatedAt}`;
@@ -350,6 +354,7 @@ export function DealEditor({
   onSetStatus,
   onDelete,
 }) {
+  const { formatDate, formatMoney } = useCrmFormat();
   const [draft, setDraft] = useState(() => toDraft(deal));
   const [saving, setSaving] = useState(false);
   const set = (k) => (v) => setDraft((d) => ({ ...d, [k]: v }));
@@ -369,6 +374,7 @@ export function DealEditor({
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Deals", onClick: onBack }}
       title={
         <InlineTitleInput

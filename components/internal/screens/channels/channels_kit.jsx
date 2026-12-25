@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ArrowUpRight, Check, Copy, Loader2, Trash2, Unplug } from "lucide-react";
+import { ArrowUpRight, Check, Copy, KeyRound, Loader2, Trash2, Unplug } from "lucide-react";
 import {
   Button,
   DataTable,
@@ -23,10 +23,14 @@ import {
   Switch,
 } from "@geiger/ui";
 import { useProject } from "@/context/project-context";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { apiGet } from "@/lib/api/client";
+import { listApiKeys } from "@/lib/supabase/api_keys";
 import { getChannelConnection } from "@/lib/supabase/channel_connections";
-import { listDeliveries } from "@/lib/supabase/deliveries";
+import { countDeliveries, listDeliveries } from "@/lib/supabase/deliveries";
+import { shown } from "@/lib/settings/current_locale";
+import { useChannelFormat } from "./use_channel_format";
 
 // Shared list + editor helpers for the Channels and Transactional screens (mirrors geiger-events campaigns.jsx):
 // connection loading, the deployment status route, delivery status maps, copyable fields and settings rows.
@@ -84,38 +88,22 @@ export const SOURCE_LABEL = {
   test: "Test",
   inbox: "Inbox reply",
   community: "Community",
+  commerce: "Cart reminder",
+  creator_outreach: "Creator outreach",
+  creator_reminder: "Creator reminder",
+  creator_rights: "Usage rights request",
   manual: "Manual",
 };
 
 const DELIVERED = new Set(["delivered", "opened", "read", "clicked", "replied"]);
-const REACHED = new Set(["sent", ...DELIVERED]);
 const FAILED = new Set(["bounced", "complained", "failed"]);
 
 export const isDelivered = (status) => DELIVERED.has(status);
 export const isFailed = (status) => FAILED.has(status);
 
-const pct = (n, d) => (d ? `${Math.round((n / d) * 100)}%` : "—");
-const num = (n) => Number(n || 0).toLocaleString("en-US");
-
-// KPI strip over a list of deliveries (any channel).
-export function deliveryStats(deliveries, { label = "Sent" } = {}) {
-  const attempted = deliveries.filter((d) => d.status !== "not_sent" && d.status !== "queued");
-  const reached = attempted.filter((d) => REACHED.has(d.status)).length;
-  const delivered = attempted.filter((d) => DELIVERED.has(d.status)).length;
-  const failed = attempted.filter((d) => FAILED.has(d.status)).length;
-  return [
-    { label, value: num(attempted.length), footer: "last 30 days" },
-    { label: "Delivered", value: num(delivered), footer: `${pct(delivered, reached)} of sent` },
-    { label: "Failed", value: num(failed), footer: `${pct(failed, attempted.length)} failure rate` },
-    { label: "Not sent", value: num(deliveries.filter((d) => d.status === "not_sent").length), footer: "blocked before the provider" },
-  ];
-}
-
-const DATE_TIME = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
-const DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
-
-export const formatDateTime = (iso) => (iso ? DATE_TIME.format(new Date(iso)) : "—");
-export const formatDate = (iso) => (iso ? DATE.format(new Date(iso)) : "—");
+// Plain helpers for screens that don't use useChannelFormat().
+export const formatDateTime = (iso) => shown().date(iso, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+export const formatDate = (iso) => shown().date(iso);
 
 // "5 min ago" relative to `now` (pass a stable timestamp from useNow()).
 export function formatRelative(iso, now) {
@@ -126,6 +114,15 @@ export function formatRelative(iso, now) {
   if (diff < 86_400) return `${Math.floor(diff / 3600)} h ago`;
   if (diff < 86_400 * 30) return `${Math.floor(diff / 86_400)} d ago`;
   return formatDate(iso);
+}
+
+// Delivery totals counted in the database: { delivered, accepted, failed, blocked }, or null on failure.
+export async function loadDeliveryCounts(projectId, filters) {
+  const groups = [[...DELIVERED], ["sent"], [...FAILED], ["not_sent"]];
+  const counts = await Promise.all(groups.map((statuses) => countDeliveries(projectId, { ...filters, statuses })));
+  if (counts.includes(null)) return null;
+  const [delivered, accepted, failed, blocked] = counts;
+  return { delivered, accepted, failed, blocked };
 }
 
 // A timestamp fixed at mount, so render stays pure.
@@ -185,6 +182,86 @@ export function useChannelConnection(channel) {
   return { projectId, connection, setConnection, loading, reload };
 }
 
+// The project's public key for website snippets: { key: "gcp_…" | null, loading }.
+export function usePublicKey() {
+  const { projectId } = useProject();
+  const [state, setState] = useState({ key: null, loading: true });
+  useEffect(() => {
+    if (!projectId) return undefined;
+    let alive = true;
+    listApiKeys(projectId).then((rows) => {
+      if (!alive) return;
+      const key = (rows || []).find((k) => k.kind === "public" && k.status === "active" && k.displayKey);
+      setState({ key: key?.displayKey || null, loading: false });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+  return state;
+}
+
+// Shown above a snippet that still has a placeholder where the public key goes.
+export function PublicKeyNotice({ publicKey }) {
+  const { setTab } = useWorkspaceUrl();
+  if (publicKey.loading || publicKey.key) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-border bg-surface-card px-4 py-3">
+      <p className="text-sm text-text-secondary">The snippets need a public key. Create one in API Keys and it appears here.</p>
+      <Button size="sm" variant="outline" className={OUTLINE_BUTTON} onClick={() => setTab("API Keys")}>
+        <KeyRound className="h-4 w-4" /> Open API Keys
+      </Button>
+    </div>
+  );
+}
+
+// The identity secret in-app and push issue, shown once.
+export function IdentitySecretDialog({ secret, onClose }) {
+  return (
+    <Dialog open={Boolean(secret)} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Copy your identity secret</DialogTitle>
+          <DialogDescription>This is the only time it&apos;s shown. Keep it on your server. It proves to Geiger who is signed in on your website.</DialogDescription>
+        </DialogHeader>
+        <div className="break-all rounded-lg border border-border bg-surface-card px-3 py-2.5 font-mono text-sm text-foreground">{secret}</div>
+        <DialogFooter>
+          <Button variant="outline" className={OUTLINE_BUTTON} onClick={() => copyText(secret, "Secret copied")}>
+            <Copy className="h-4 w-4" /> Copy
+          </Button>
+          <Button onClick={onClose}>Done</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function RotateSecretDialog({ open, onOpenChange, onConfirm, pending }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Create a new identity secret</DialogTitle>
+          <DialogDescription>The old secret stops working right away. Your website can&apos;t identify users until the new one is on your server.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button className={PRIMARY_BUTTON} disabled={pending} onClick={onConfirm}>
+            {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />} Create new secret
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// The server half of identifying a user, the same for in-app messages and push.
+export const IDENTITY_SNIPPET = `// On your server, for a signed-in user (Node.js)
+import { createHmac } from "node:crypto";
+
+const user = currentUser.email.trim().toLowerCase(); // the email saved on the contact
+const userHash = createHmac("sha256", process.env.GEIGER_IDENTITY_SECRET).update(user).digest("hex");`;
+
 // Delete confirmation, same shape as the campaigns.jsx `deleteTarget` dialog.
 export function DeleteConfirmDialog({ target, title, name, description, onCancel, onConfirm, confirmLabel = "Delete", pending = false }) {
   return (
@@ -210,13 +287,14 @@ export function DeleteConfirmDialog({ target, title, name, description, onCancel
   );
 }
 
-export function DisconnectDialog({ open, onOpenChange, name, consequence, onConfirm, pending }) {
+// Push and in-app pass their own `credentials` line: their keys survive a disconnect.
+export function DisconnectDialog({ open, onOpenChange, name, consequence, credentials = "The stored credentials are deleted.", onConfirm, pending }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Disconnect {name}</DialogTitle>
-          <DialogDescription>{consequence} The stored credentials are deleted.</DialogDescription>
+          <DialogDescription>{consequence} {credentials}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
@@ -258,7 +336,8 @@ export function SectionLoading({ label = "Loading", size = 48 }) {
 }
 
 // Settings draft with a saved snapshot: "Save changes" is live only when dirty, and the draft resyncs
-// when the persisted value changes underneath (first load, another tab's save).
+// when the persisted value changes underneath (first load, another tab's save). onSave resolves true once saved;
+// render `leaveDialog` for the question about unsaved edits.
 export function useSettingsDraft(initial, onSave) {
   const key = JSON.stringify(initial);
   const [values, setValues] = useState(initial);
@@ -273,13 +352,15 @@ export function useSettingsDraft(initial, onSave) {
   const dirty = useMemo(() => JSON.stringify(values) !== JSON.stringify(saved), [values, saved]);
   const set = (patch) => setValues((v) => ({ ...v, ...patch }));
   const save = async () => {
-    if (!onSave) return;
+    if (!onSave) return false;
     setSaving(true);
     const ok = await onSave(values);
     setSaving(false);
     if (ok) setSaved(values);
+    return Boolean(ok);
   };
-  return { values, set, dirty, saving, save };
+  const { dialog: leaveDialog } = useUnsavedChanges(dirty, { description: "Your changes to these settings haven't been saved.", onSave: save });
+  return { values, set, dirty, saving, save, leaveDialog };
 }
 
 export function SaveChangesButton({ dirty, saving, onClick, label = "Save changes", disabled = false }) {
@@ -375,7 +456,7 @@ export function DeliveryRulesFields({ values, set, disabled, idPrefix }) {
       <SettingsList>
         <SettingRow
           title="Quiet hours"
-          description="Hold sends inside this window in the contact's time zone (UTC when unknown)."
+          description="Hold sends inside this window in the contact's time zone, or your workspace's when theirs isn't known."
           control={
             <Switch
               checked={quiet.enabled}
@@ -467,6 +548,7 @@ export function RecentDeliveries({ channel, sourceType, title = "Recent deliveri
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const now = useNow();
+  const { formatRelative } = useChannelFormat();
 
   useEffect(() => {
     if (!projectId) return undefined;

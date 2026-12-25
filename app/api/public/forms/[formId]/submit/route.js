@@ -22,15 +22,22 @@ export async function POST(request, { params }) {
 
     if (isForm) {
       const target = result.ok
-        ? cleanUrl(result.redirectUrl) || appUrl(request, `/f/${formId}`, { status: result.confirmationRequired ? "confirm" : "success" })
-        : appUrl(request, `/f/${formId}`, { status: "error", message: result.error });
+        ? (result.confirmationRequired ? "" : cleanUrl(result.redirectUrl)) ||
+          appUrl(request, `/f/${formId}`, { status: result.confirmationFailed ? "unconfirmed" : result.confirmationRequired ? "confirm" : "success" })
+        : appUrl(request, `/f/${formId}`, { status: "error", reason: result.fieldErrors ? "fields" : result.status === 429 ? "busy" : "contact" });
       const response = NextResponse.redirect(target, 303);
       if (cookie) response.headers.append("Set-Cookie", cookie);
       return response;
     }
 
     const response = result.ok
-      ? json({ ok: true, message: result.message, redirectUrl: cleanUrl(result.redirectUrl) || "", confirmationRequired: result.confirmationRequired })
+      ? json({
+          ok: true,
+          message: result.message,
+          redirectUrl: cleanUrl(result.redirectUrl) || "",
+          confirmationRequired: Boolean(result.confirmationRequired),
+          confirmationFailed: Boolean(result.confirmationFailed),
+        })
       : json({ error: result.error, fieldErrors: result.fieldErrors || {} }, result.status || 400);
     if (cookie) response.headers.append("Set-Cookie", cookie);
     return response;

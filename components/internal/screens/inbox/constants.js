@@ -1,4 +1,7 @@
 import { Camera, Mail, MessageCircle, MessageSquare, MessageSquareText, MessagesSquare, Music2, Send, Smartphone } from "lucide-react";
+import { shown } from "@/lib/settings/current_locale";
+import { getTab } from "@/lib/workspace/tabs";
+import { fromLocalInput, shiftDate } from "@/lib/workspace/zoned_days";
 
 // Inbox lookups (config, not data): channel labels/icons, status and priority maps, filter options and
 // snooze presets. Rows always come from lib/supabase/conversations.js.
@@ -14,6 +17,12 @@ export const CHANNELS = {
   tiktok: { label: "TikTok", icon: Music2 },
   rcs: { label: "RCS", icon: MessageSquareText },
 };
+
+const live = (title) => getTab(title)?.later === false;
+
+// Offered only once the screens that set up routing rules and bots have left the Later group.
+export const HAS_ROUTING_RULES = live("Assignments");
+export const HAS_BOTS = ["DM Flows", "AI Agent", "Keyword Triggers"].some(live);
 
 export const channelMeta = (channel) => CHANNELS[channel] || { label: channel || "Message", icon: MessageSquare };
 
@@ -60,23 +69,18 @@ export const DEAL_STATUS_MAP = {
 // Channels whose consent ledger matters for replies and the side panel.
 export const CONSENT_CHANNELS = ["email", "sms", "whatsapp", "instagram", "messenger"];
 
-const at = (base, { days = 0, hour = null, minutes = 0 } = {}) => {
-  const d = new Date(base);
-  d.setDate(d.getDate() + days);
-  if (hour != null) d.setHours(hour, 0, 0, 0);
-  else d.setTime(d.getTime() + minutes * 60_000);
-  return d.toISOString();
-};
-
-// Snooze presets resolved against `now` when the menu opens.
+// Snooze presets resolved against `now` when the menu opens; mornings are in the workspace's time zone.
 export function snoozeOptions(now) {
-  const day = new Date(now).getDay();
-  const toMonday = ((8 - day) % 7) || 7;
+  const { dayKey, timezone } = shown();
+  const today = dayKey(now);
+  const inHours = (hours) => new Date(new Date(now).getTime() + hours * 3_600_000).toISOString();
+  const morning = (days) => fromLocalInput(`${shiftDate(today, days)}T09:00`, timezone);
+  const toMonday = (8 - new Date(`${today}T00:00:00Z`).getUTCDay()) % 7 || 7;
   return [
-    { key: "1h", label: "1 hour", until: at(now, { minutes: 60 }) },
-    { key: "3h", label: "3 hours", until: at(now, { minutes: 180 }) },
-    { key: "tomorrow", label: "Tomorrow, 9:00", until: at(now, { days: 1, hour: 9 }) },
-    { key: "monday", label: "Next Monday, 9:00", until: at(now, { days: toMonday, hour: 9 }) },
+    { key: "1h", label: "1 hour", until: inHours(1) },
+    { key: "3h", label: "3 hours", until: inHours(3) },
+    { key: "tomorrow", label: "Tomorrow, 9:00", until: morning(1) },
+    { key: "monday", label: "Next Monday, 9:00", until: morning(toMonday) },
   ];
 }
 
@@ -104,5 +108,4 @@ export function conversationName(conversation, contact) {
   );
 }
 
-export const currency = (value, code = "USD") =>
-  new Intl.NumberFormat("en-US", { style: "currency", currency: code || "USD", maximumFractionDigits: 0 }).format(Number(value) || 0);
+export const currency = (value, code) => shown().money(value, { currency: code, cents: false });

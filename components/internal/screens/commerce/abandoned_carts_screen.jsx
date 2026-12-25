@@ -33,16 +33,13 @@ import {
 import {
   CART_STATUS_MAP,
   DANGER_ICON_BUTTON,
+  LIST_LIMIT,
   OUTLINE_BUTTON,
   copyText,
-  count,
   daysAgoIso,
-  formatDateTime,
-  money,
-  moneyShort,
-  relativeTime,
 } from "./constants";
-import { ConfirmDialog, CopyField, ListEmpty, ProductThumb, ReadOnly } from "./commerce_ui";
+import { CapNote, ConfirmDialog, CopyField, ListEmpty, ProductThumb, ReadOnly } from "./commerce_ui";
+import { useCommerceFormat } from "./use_commerce_format";
 
 const STATUS_FILTER_OPTIONS = [
   { value: "all", label: "Abandoned & recovered" },
@@ -72,6 +69,7 @@ function reminderBlocker(cart) {
 }
 
 function CartEditor({ record, store, canEdit, sending, onBack, onRemind, onDelete, onOpenOrder }) {
+  const { count, formatDateTime, money, relativeTime } = useCommerceFormat();
   const blocker = reminderBlocker(record);
 
   return (
@@ -184,6 +182,7 @@ function CartEditor({ record, store, canEdit, sending, onBack, onRemind, onDelet
 export function AbandonedCartsScreen() {
   const { projectId } = useProject();
   const canEdit = useCan("campaign.commerce.edit");
+  const { count, countStat, currency, money, moneyStat, otherTotals, percentStat, relativeTime } = useCommerceFormat();
   const [carts, setCarts] = useState([]);
   const [stores, setStores] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -199,7 +198,7 @@ export function AbandonedCartsScreen() {
   useEffect(() => {
     if (!projectId) return;
     let alive = true;
-    Promise.all([listCarts(projectId, { statuses: ["active", "abandoned", "recovered"], limit: 5000 }), listStores(projectId)]).then(([rows, storeRows]) => {
+    Promise.all([listCarts(projectId, { statuses: ["active", "abandoned", "recovered"], limit: LIST_LIMIT }), listStores(projectId)]).then(([rows, storeRows]) => {
       if (!alive) return;
       setCarts(rows ?? []);
       setStores(storeRows ?? []);
@@ -228,21 +227,22 @@ export function AbandonedCartsScreen() {
 
   const stats = useMemo(() => {
     const open = carts.filter((c) => c.status === "abandoned");
-    const atRisk = totalInPrimaryCurrency(open, (c) => c.value);
+    const atRisk = totalInPrimaryCurrency(open, (c) => c.value, { currency });
     const windowed = since ? carts.filter((c) => c.abandonedAt && c.abandonedAt >= since) : [];
     const recoveredRecent = windowed.filter((c) => c.status === "recovered");
     const rate = windowed.length ? (recoveredRecent.length / windowed.length) * 100 : 0;
     const recoveredRevenue = totalInPrimaryCurrency(
       carts.filter((c) => c.status === "recovered" && since && c.recoveredAt >= since),
       (c) => c.recoveredValue ?? c.value,
+      { currency },
     );
     return [
-      { label: "Abandoned carts", value: count(open.length), footer: `${count(carts.filter((c) => c.status === "active").length)} carts in progress` },
-      { label: "Value at risk", value: moneyShort(atRisk.total, atRisk.currency), footer: "Open abandoned carts" },
-      { label: "Recovery rate", value: `${rate.toFixed(1)}%`, footer: `${count(recoveredRecent.length)} of ${count(windowed.length)} · last 30 days` },
-      { label: "Recovered revenue", value: moneyShort(recoveredRevenue.total, recoveredRevenue.currency), footer: "Last 30 days" },
+      { label: "Abandoned carts", value: countStat(open.length), footer: `${count(carts.filter((c) => c.status === "active").length)} carts in progress` },
+      { label: "Value at risk", value: moneyStat(atRisk.total, atRisk.currency), footer: otherTotals(atRisk) || "Open abandoned carts" },
+      { label: "Recovery rate", value: percentStat(rate), footer: `${count(recoveredRecent.length)} of ${count(windowed.length)} · last 30 days` },
+      { label: "Recovered revenue", value: moneyStat(recoveredRevenue.total, recoveredRevenue.currency), footer: otherTotals(recoveredRevenue) || "Last 30 days" },
     ];
-  }, [carts, since]);
+  }, [carts, since, currency, count, countStat, moneyStat, otherTotals, percentStat]);
 
   const pager = usePagination(filtered, { resetKey: `${query}|${statusFilter}|${storeFilter}|${reminderFilter}` });
 
@@ -338,7 +338,7 @@ export function AbandonedCartsScreen() {
       key: "abandoned",
       header: "Abandoned",
       className: "whitespace-nowrap text-muted-foreground",
-      render: (c) => (c.abandonedAt ? relativeTime(c.abandonedAt) : `Idle ${relativeTime(c.lastActivityAt)}`),
+      render: (c) => (c.abandonedAt ? relativeTime(c.abandonedAt) : `Last active ${relativeTime(c.lastActivityAt)}`),
     },
     {
       key: "reminders",
@@ -407,6 +407,7 @@ export function AbandonedCartsScreen() {
             }
           />
           <ListPagination {...pager} itemLabel="carts" />
+          <CapNote shown={carts.length} itemLabel="carts" />
         </div>
       )}
 

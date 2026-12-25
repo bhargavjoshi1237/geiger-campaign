@@ -4,10 +4,12 @@ import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Activity, AtSign, Copy, Inbox, Link2, Loader2, Pause, Pencil, Play, Plus, RefreshCw, Send, Trash2, Workflow } from "lucide-react";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
+import { statValue } from "@/components/internal/shared/stat_value";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useCan } from "@/context/rbac-context";
 import { apiPost } from "@/lib/api/client";
 import { getUser } from "@/lib/supabase/user";
@@ -57,13 +59,14 @@ import {
   useChannelStatus,
   useNow,
 } from "@/components/internal/screens/channels/channels_kit";
+import { shown } from "@/lib/settings/current_locale";
 
 // Inbound email routing: each route has its own webhook URL that an inbound provider (Postmark, SendGrid
 // Inbound Parse, Mailgun or any JSON forwarder) POSTs parsed mail to. Mail matching the recipient/subject
 // patterns becomes an inbox conversation, is forwarded (signed) to your app, or tags the sender.
 
 const ACTIONS = {
-  create_conversation: { label: "Create inbox conversation", tone: "info", hint: "Threads the email into Inbox → Conversations; replies to a previous message join its thread." },
+  create_conversation: { label: "Create inbox conversation", tone: "info", hint: "The email shows up in Conversations, and an answer joins the conversation it belongs to. With one full address as the recipient, emails you send from the inbox ask customers to reply there." },
   forward_webhook: { label: "Forward to webhook", tone: "purple", hint: "POSTs the parsed email as signed JSON to your endpoint. A failed forward answers 502 so the provider retries." },
   tag_contact: { label: "Tag the sender", tone: "neutral", hint: "Finds or creates the sender as a contact and adds the tags." },
 };
@@ -230,7 +233,7 @@ function RouteEditor({ record, canManage, inboundBase, now, testing, onBack, onS
       return;
     }
     setSaving(true);
-    await onSave(record.id, {
+    const saved = await onSave(record.id, {
       name: draft.name.trim(),
       matchRecipient: draft.matchRecipient.trim(),
       matchSubject: draft.matchSubject.trim(),
@@ -239,6 +242,7 @@ function RouteEditor({ record, canManage, inboundBase, now, testing, onBack, onS
       status: draft.active ? "active" : "paused",
     });
     setSaving(false);
+    if (saved) setDraft(toDraft(saved));
   };
 
   const signatureSample = `// Forwarded requests carry X-Geiger-Signature: sha256=<hex> and X-Geiger-Route: ${record.id}
@@ -252,6 +256,7 @@ export function verifyInbound(rawBody, header, routeSecret) {
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -269,7 +274,7 @@ export function verifyInbound(rawBody, header, routeSecret) {
         <>
           <Badge variant={ACTIONS[draft.action]?.tone || "neutral"}>{ACTIONS[draft.action]?.label || draft.action}</Badge>
           <span className="text-xs text-text-tertiary">
-            {record.receivedCount.toLocaleString("en-US")} received · last {formatRelative(record.lastReceivedAt, now).toLowerCase()}
+            {shown().number(record.receivedCount)} received · last {formatRelative(record.lastReceivedAt, now).toLowerCase()}
           </span>
         </>
       }
@@ -300,7 +305,7 @@ export function verifyInbound(rawBody, header, routeSecret) {
           {active === "matching" ? (
             <SectionCard bare title="Match patterns" description="The recipient and subject patterns incoming mail must match, and whether the route is on.">
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Recipient pattern" htmlFor="re-to" hint="Matched against To and Cc. * is a wildcard; empty matches any recipient.">
+                <Field label="Recipient pattern" htmlFor="re-to" hint="Matched against To and Cc. Use a full address like help@mail.example.com to get inbox replies back. * is a wildcard; empty matches any recipient.">
                   <Input id="re-to" value={draft.matchRecipient} disabled={locked} onChange={(e) => set("matchRecipient")(e.target.value)} placeholder="support@*" className="font-mono" />
                 </Field>
                 <Field label="Subject pattern" htmlFor="re-subject" hint="Case-insensitive, * wildcards; empty matches any subject.">
@@ -360,7 +365,7 @@ export function verifyInbound(rawBody, header, routeSecret) {
           {active === "activity" ? (
             <SectionCard bare title="Delivery summary" description="How much mail this route has received and how the last attempt went.">
               <SettingsList>
-                <ValueRow title="Received" description="Emails delivered to this route's URL (tests excluded)." value={record.receivedCount.toLocaleString("en-US")} />
+                <ValueRow title="Received" description="Emails delivered to this route's URL (tests excluded)." value={shown().number(record.receivedCount)} />
                 <ValueRow title="Last received" description="The most recent real email." value={record.lastReceivedAt ? formatDateTime(record.lastReceivedAt) : "Never"} />
                 <SettingRow
                   title="Last attempt"
@@ -430,10 +435,10 @@ export function InboundRoutingScreen() {
     const latest = routes.map((r) => r.lastReceivedAt).filter(Boolean).sort().pop();
     const failing = routes.filter((r) => r.lastResult && !r.lastResult.ok).length;
     return [
-      { label: "Routes", value: routes.length.toLocaleString("en-US"), footer: `${routes.filter((r) => r.status === "active").length} active` },
-      { label: "Received", value: received.toLocaleString("en-US"), footer: "emails, all time" },
-      { label: "Last email", value: latest ? formatRelative(latest, now) : "Never", footer: latest ? formatDateTime(latest) : "nothing received yet" },
-      { label: "Failing", value: failing.toLocaleString("en-US"), footer: "last attempt failed" },
+      { label: "Routes", value: shown().number(routes.length), footer: `${routes.filter((r) => r.status === "active").length} active` },
+      { label: "Received", value: shown().number(received), footer: "emails, all time" },
+      { label: "Last email", value: latest ? statValue(formatRelative(latest, now)) : "Never", footer: latest ? formatDateTime(latest) : "nothing received yet" },
+      { label: "Failing", value: shown().number(failing), footer: "last attempt failed" },
     ];
   }, [routes, now]);
 
@@ -463,10 +468,11 @@ export function InboundRoutingScreen() {
     if (!saved) {
       setRoutes((prev) => prev.map((r) => (r.id === id ? previous : r)));
       toast.error("Couldn't save the route.");
-      return;
+      return null;
     }
     replace(saved);
     toast.success("Route saved.");
+    return saved;
   };
 
   const setActive = async (r, active) => {
@@ -510,7 +516,10 @@ export function InboundRoutingScreen() {
   const handleDelete = async (r) => {
     setDeleteTarget(null);
     setRoutes((prev) => prev.filter((x) => x.id !== r.id));
-    if (r.id === recordId) closeRecord();
+    if (r.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (!(await softDeleteInboundRoute(r.id))) {
       setRoutes((prev) => [r, ...prev]);
       toast.error("Couldn't delete the route.");
@@ -620,7 +629,7 @@ export function InboundRoutingScreen() {
         </div>
       ),
     },
-    { key: "received", header: "Received", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => r.receivedCount.toLocaleString("en-US") },
+    { key: "received", header: "Received", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => shown().number(r.receivedCount) },
     { key: "last", header: "Last email", className: "whitespace-nowrap text-muted-foreground", render: (r) => formatRelative(r.lastReceivedAt, now) },
     {
       key: "status",

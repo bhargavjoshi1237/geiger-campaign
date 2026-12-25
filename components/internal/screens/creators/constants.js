@@ -9,6 +9,7 @@ export {
   USAGE_LABELS,
   PAYOUT_METHODS,
 } from "@/lib/creators/labels";
+import { shown } from "@/lib/settings/current_locale";
 export { FOLLOWER_TIERS } from "@/lib/creators/metrics";
 
 const filterOptions = (map, allLabel) => [
@@ -142,39 +143,61 @@ export const OUTREACH_MERGE_TAGS = [
 // --- Formatters ---------------------------------------------------------------------------------
 
 export function formatNumber(value) {
-  return value == null || !Number.isFinite(Number(value)) ? "—" : Number(value).toLocaleString("en-US");
+  return value == null || !Number.isFinite(Number(value)) ? "—" : shown().number(Number(value));
 }
 
 // 12,400 -> "12.4K"; 1,250,000 -> "1.3M".
 export function formatCompact(value) {
   if (value == null || !Number.isFinite(Number(value))) return "—";
-  return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(Number(value));
+  return shown().compact(value);
 }
 
 export function formatPercent(value, digits = 1) {
-  return value == null || !Number.isFinite(Number(value)) ? "—" : `${Number(value).toFixed(digits)}%`;
+  return value == null || !Number.isFinite(Number(value)) ? "—" : shown().percent(value, digits);
 }
 
-export function formatMoney(value, currency = "USD") {
-  try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency: currency || "USD" }).format(Number(value) || 0);
-  } catch {
-    return `${currency} ${(Number(value) || 0).toFixed(2)}`;
-  }
+// Without a currency of its own, an amount is in the workspace's.
+export function formatMoney(value, currency) {
+  return shown().money(value, { currency });
+}
+
+// "$1,200.00 + €300.00": amounts in different currencies are never added together. rows: [{ currency, amount }].
+export function sumByCurrency(rows, currency) {
+  const totals = new Map();
+  for (const row of rows) totals.set(row.currency, (totals.get(row.currency) || 0) + row.amount);
+  const shownTotals = [...totals].filter(([, amount]) => amount);
+  if (!shownTotals.length) return formatMoney(0, currency);
+  return shownTotals
+    .sort((a, b) => b[1] - a[1])
+    .map(([code, amount]) => formatMoney(amount, code))
+    .join(" + ");
+}
+
+// What one or more links brought in; `key` is "revenue" or "commission".
+export function linkAmounts(links, key) {
+  return sumByCurrency(links.flatMap((l) => l.totals.map((t) => ({ currency: t.currency, amount: t[key] }))), links[0]?.currency);
+}
+
+// What a refund did to an order a creator is credited for, or "".
+export function refundNote(conversion) {
+  const { status, rejectedReason, refundedAfterPayment: late, refundedTotal, orderCurrency } = conversion;
+  if (late) return late.cancelled ? "Cancelled after payment" : `Refunded after payment: ${formatMoney(late.refundedTotal, orderCurrency)}`;
+  if (status === "rejected" && rejectedReason) return rejectedReason === "order_cancelled" ? "Order cancelled" : "Order refunded";
+  return refundedTotal > 0 && status !== "rejected" ? `${formatMoney(refundedTotal, orderCurrency)} of it was refunded` : "";
 }
 
 export function formatDate(value) {
   if (!value) return "—";
   const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00Z`) : new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: /^\d{4}-\d{2}-\d{2}$/.test(value) ? "UTC" : undefined });
+  return shown().date(date, { month: "short", day: "numeric", year: "numeric", ...(/^\d{4}-\d{2}-\d{2}$/.test(value) ? { timeZone: "UTC" } : {}) });
 }
 
 export function formatDateTime(value) {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return shown().date(date, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 const DAY = 86_400_000;

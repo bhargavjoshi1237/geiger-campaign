@@ -29,10 +29,12 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useCan } from "@/context/rbac-context";
 import { apiDelete, apiPost } from "@/lib/api/client";
 import { getUser } from "@/lib/supabase/user";
-import { normalizeConnection } from "@/lib/supabase/channel_connections";
+import { channelSettings } from "@/lib/channels/policy";
+import { mergeConnectionMeta, normalizeConnection } from "@/lib/supabase/channel_connections";
 import {
   createMessageTemplate,
   listMessageTemplates,
@@ -85,22 +87,28 @@ import {
   Switch,
   InlineTitleInput,
 } from "@geiger/ui";
+import { shown } from "@/lib/settings/current_locale";
 import {
   CHANNEL_MANAGE,
   CONNECTION_STATUS_MAP,
+  CopyField,
   DANGER_ICON_BUTTON,
   DeleteConfirmDialog,
+  DeliveryRulesFields,
   DisconnectDialog,
   ListEmptyState,
   NotConnectedCard,
   OUTLINE_BUTTON,
   PRIMARY_BUTTON,
   RecentDeliveries,
+  SaveChangesButton,
   SectionLoading,
   formatDate,
   formatRelative,
   useChannelConnection,
+  useChannelStatus,
   useNow,
+  useSettingsDraft,
 } from "./channels_kit";
 
 // WhatsApp Business Platform (Meta Cloud API): number health fetched live, and the template composer —
@@ -154,20 +162,20 @@ function OptionSelect({ value, onValueChange, options, disabled, placeholder }) 
 const LANGUAGE_OPTIONS = TEMPLATE_LANGUAGES.map((l) => ({ value: l.code, label: l.label }));
 const CATEGORY_OPTIONS = TEMPLATE_CATEGORIES.map((c) => ({ value: c.value, label: c.label }));
 
+const EMPTY_CREDENTIALS = { accessToken: "", phoneNumberId: "", wabaId: "", appSecret: "" };
+
 function ConnectWhatsAppDialog({ open, onOpenChange, onConnect, updating }) {
-  const [form, setForm] = useState({ accessToken: "", phoneNumberId: "", wabaId: "" });
+  const [form, setForm] = useState(EMPTY_CREDENTIALS);
   const [pending, setPending] = useState(false);
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+  const keep = updating ? "Leave empty to keep the saved one." : undefined;
+  const ready = updating ? Object.values(form).some((v) => v.trim()) : form.accessToken.trim() && form.phoneNumberId.trim() && form.wabaId.trim();
   const submit = async () => {
     setPending(true);
-    const ok = await onConnect({
-      accessToken: form.accessToken.trim(),
-      phoneNumberId: form.phoneNumberId.trim(),
-      wabaId: form.wabaId.trim(),
-    });
+    const ok = await onConnect(Object.fromEntries(Object.entries(form).map(([k, v]) => [k, v.trim()])));
     setPending(false);
     if (ok) {
-      setForm({ accessToken: "", phoneNumberId: "", wabaId: "" });
+      setForm(EMPTY_CREDENTIALS);
       onOpenChange(false);
     }
   };
@@ -182,7 +190,7 @@ function ConnectWhatsAppDialog({ open, onOpenChange, onConnect, updating }) {
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
-          <Field label="Access token" htmlFor="wa-token">
+          <Field label="Access token" htmlFor="wa-token" hint={keep}>
             <Input id="wa-token" type="password" value={form.accessToken} onChange={(e) => set("accessToken")(e.target.value)} className="font-mono" autoComplete="off" autoFocus />
           </Field>
           <div className="grid grid-cols-2 gap-4">
@@ -193,10 +201,13 @@ function ConnectWhatsAppDialog({ open, onOpenChange, onConnect, updating }) {
               <Input id="wa-waba" inputMode="numeric" value={form.wabaId} onChange={(e) => set("wabaId")(e.target.value)} className="font-mono" />
             </Field>
           </div>
+          <Field label="App secret" htmlFor="wa-secret" hint={keep || "Needed to receive messages. In your Meta app: App settings, Basic. You can add it later."}>
+            <Input id="wa-secret" type="password" value={form.appSecret} onChange={(e) => set("appSecret")(e.target.value)} className="font-mono" autoComplete="off" />
+          </Field>
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={submit} disabled={pending || !form.accessToken.trim() || !form.phoneNumberId.trim() || !form.wabaId.trim()}>
+          <Button onClick={submit} disabled={pending || !ready}>
             {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <PlugZap className="h-4 w-4" />} {updating ? "Verify and save" : "Connect"}
           </Button>
         </DialogFooter>
@@ -380,7 +391,9 @@ function TemplateEditor({ record, connected, canManage, now, onBack, onSave, onS
 
   const persist = async () => {
     const patch = { name: toTemplateName(draft.name), language: draft.language, category: draft.category, components: componentsFromDraft(draft) };
-    return onSave(record.id, patch);
+    const saved = await onSave(record.id, patch);
+    if (saved) setDraft(draftFromTemplate(saved));
+    return saved;
   };
   const save = async () => {
     setPending("save");
@@ -409,6 +422,7 @@ function TemplateEditor({ record, connected, canManage, now, onBack, onSave, onS
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -638,8 +652,89 @@ function TemplateEditor({ record, connected, canManage, now, onBack, onSave, onS
   );
 }
 
+// What still stands between the customer's Meta app and the inbox, first problem first.
+function receivingState(connection) {
+  const webhook = connection.health?.webhook || {};
+  if (webhook.lastEventAt) return { label: "Receiving", variant: "success" };
+  if (webhook.subscribed === false) return { label: "Not subscribed", variant: "danger" };
+  if (!connection.config?.hasAppSecret) return { label: "App secret missing", variant: "warning" };
+  if (!webhook.verifiedAt) return { label: "Waiting for Meta", variant: "warning" };
+  return { label: "Ready, nothing received yet", variant: "info" };
+}
+
+function ReceivingCard({ connection, webhookBase, canManage, now, onAddSecret }) {
+  const config = connection.config || {};
+  const webhook = connection.health?.webhook || {};
+  const state = receivingState(connection);
+  return (
+    <SectionCard
+      title="Receiving messages"
+      description="Point your Meta app at this address so customer messages and replies land in the inbox."
+      action={<Badge variant={state.variant}>{state.label}</Badge>}
+      contentClassName="space-y-4"
+    >
+      {webhook.subscribed === false ? (
+        <p className="rounded-lg border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-600 dark:text-red-400">
+          Meta didn&apos;t subscribe your WhatsApp account: {webhook.subscribeError || "no reason given."} Check the token&apos;s permissions, then press Refresh.
+        </p>
+      ) : null}
+      {!config.hasAppSecret && !webhook.lastEventAt ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-border bg-surface-card px-4 py-3">
+          <p className="min-w-0 flex-1 text-sm text-text-secondary">Add your Meta app&apos;s secret. Without it we can&apos;t check that a message really came from Meta, so it&apos;s refused.</p>
+          {canManage ? (
+            <Button size="sm" variant="outline" className={OUTLINE_BUTTON} onClick={onAddSecret}>
+              <KeyRound className="h-4 w-4" /> Add app secret
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {config.webhookVerifyToken && webhookBase ? (
+        <>
+          <CopyField label="Callback URL" value={`${webhookBase}/${connection.id}`} />
+          {canManage ? <CopyField label="Verify token" value={config.webhookVerifyToken} /> : null}
+          <p className="text-xs text-text-secondary">
+            In your Meta app, open WhatsApp, Configuration. Paste both, press Verify and save, then subscribe to the <span className="font-mono">messages</span> field. Also subscribe to{" "}
+            <span className="font-mono">message_template_status_update</span> to see template reviews here.
+          </p>
+        </>
+      ) : (
+        <p className="text-sm text-text-secondary">{webhookBase ? "Press Refresh above to create your callback address." : "Couldn't load the callback address. Refresh the page to try again."}</p>
+      )}
+      <SettingsList>
+        <SettingRow title="Checked by Meta" control={<span className="text-sm text-muted-foreground">{webhook.verifiedAt ? formatRelative(webhook.verifiedAt, now) : "Not yet"}</span>} />
+        <SettingRow title="Last update from Meta" control={<span className="text-sm text-muted-foreground">{webhook.lastEventAt ? formatRelative(webhook.lastEventAt, now) : "Nothing yet"}</span>} />
+      </SettingsList>
+    </SectionCard>
+  );
+}
+
+function SendingRulesCard({ connection, onSaved, canManage }) {
+  const settings = useMemo(() => channelSettings(connection, "whatsapp"), [connection]);
+  const draft = useSettingsDraft({ quietHours: settings.quietHours, frequencyCap: settings.frequencyCap }, async (values) => {
+    const next = { ...(connection.settings || {}), ...values };
+    if (!(await mergeConnectionMeta(connection.id, { settings: next }))) {
+      toast.error("Couldn't save the WhatsApp settings.");
+      return false;
+    }
+    onSaved(next);
+    toast.success("WhatsApp settings saved.");
+    return true;
+  });
+  return (
+    <SectionCard title="When to send" description="For campaigns and automations. Replies from the inbox always go out." contentClassName="space-y-4">
+      <DeliveryRulesFields values={draft.values} set={draft.set} disabled={!canManage} idPrefix="wa" />
+      {canManage ? (
+        <div className="flex justify-end">
+          <SaveChangesButton dirty={draft.dirty} saving={draft.saving} onClick={draft.save} />
+        </div>
+      ) : null}
+    </SectionCard>
+  );
+}
+
 export function WhatsAppScreen() {
   const { projectId, connection, setConnection, loading: connectionLoading } = useChannelConnection("whatsapp");
+  const { status } = useChannelStatus();
   const canManage = useCan(CHANNEL_MANAGE);
   const now = useNow();
   const [templates, setTemplates] = useState([]);
@@ -685,7 +780,7 @@ export function WhatsAppScreen() {
   const pager = usePagination(filtered, { resetKey: `${query}|${categoryFilter}|${statusFilter}` });
 
   const stats = useMemo(() => {
-    const count = (...s) => templates.filter((t) => s.includes(t.status)).length.toLocaleString("en-US");
+    const count = (...s) => shown().number(templates.filter((t) => s.includes(t.status)).length);
     return [
       { label: "Approved", value: count("approved"), footer: "ready to send" },
       { label: "In review", value: count("pending"), footer: "waiting on Meta" },
@@ -778,7 +873,7 @@ export function WhatsAppScreen() {
     }
     replaceTemplate(saved);
     toast.success("Template saved.");
-    return true;
+    return saved;
   };
 
   const handleSubmit = async (t) => {
@@ -823,7 +918,10 @@ export function WhatsAppScreen() {
     setDeleteTarget(null);
     if (!ok) return toast.error("Couldn't delete the template.");
     setTemplates((prev) => prev.filter((x) => x.id !== t.id));
-    if (t.id === recordId) closeRecord();
+    if (t.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success(`Deleted ${t.name}.`);
   };
 
@@ -945,7 +1043,7 @@ export function WhatsAppScreen() {
         description="Your WhatsApp Business number, its health, and the message templates Meta approves."
         actions={
           canManage ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {connected ? (
                 <Button variant="outline" className={OUTLINE_BUTTON} onClick={() => setTestOpen(true)}>
                   <Send className="h-4 w-4" /> Send test
@@ -1018,6 +1116,13 @@ export function WhatsAppScreen() {
           }
         />
       )}
+
+      {connection ? (
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+          <ReceivingCard connection={connection} webhookBase={status?.urls?.whatsappWebhook} canManage={canManage} now={now} onAddSecret={() => setConnectOpen(true)} />
+          <SendingRulesCard connection={connection} canManage={canManage} onSaved={(settings) => setConnection({ ...connection, settings })} />
+        </div>
+      ) : null}
 
       <StatsBar stats={stats} />
 

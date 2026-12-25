@@ -53,13 +53,9 @@ export function setupGap(channel, config) {
   if (!config) return null;
   if (config.playground) return "Connecting real accounts isn't available in the playground — the accounts here are sample data.";
   if (config.error) return config.error;
-  if (!config.serverDb) return "SUPABASE_SERVICE_ROLE_KEY isn't set, so credentials can't be stored on the server.";
-  if ((channel === "instagram" || channel === "messenger") && !config.meta?.configured) {
-    return config.meta?.appConfigured ? "CAMPAIGN_SIGNING_SECRET isn't set, so the Facebook login can't be secured." : "The Meta app isn't configured: set META_APP_ID, META_APP_SECRET and META_WEBHOOK_VERIFY_TOKEN.";
-  }
-  if (channel === "tiktok" && !config.tiktok?.configured) {
-    return config.tiktok?.appConfigured ? "CAMPAIGN_SIGNING_SECRET isn't set, so the TikTok login can't be secured." : "The TikTok app isn't configured: set TIKTOK_APP_ID and TIKTOK_APP_SECRET.";
-  }
+  if (!config.serverDb) return "Connecting accounts isn't switched on for this workspace yet.";
+  if ((channel === "instagram" || channel === "messenger") && !config.meta?.configured) return "Facebook login isn't switched on for this workspace yet.";
+  if (channel === "tiktok" && !config.tiktok?.configured) return "TikTok login isn't switched on for this workspace yet.";
   return null;
 }
 

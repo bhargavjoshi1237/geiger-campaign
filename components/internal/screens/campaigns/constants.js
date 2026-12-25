@@ -1,4 +1,6 @@
 import { Bell, Mail, MessageCircle, Smartphone } from "lucide-react";
+import { shown } from "@/lib/settings/current_locale";
+import * as zoned from "@/lib/workspace/zoned_days";
 
 // Lookups shared by the Campaigns screens (config only — rows come from lib/supabase/*).
 
@@ -15,10 +17,10 @@ export const CAMPAIGN_STATUS_MAP = {
   failed: { label: "Failed", variant: "danger", dotClass: "bg-red-400" },
 };
 
-// Statuses whose content and audience can still change.
-export const EDITABLE_STATUSES = new Set(["draft", "in_review", "approved", "paused", "cancelled", "failed"]);
-// Statuses that have produced (or are producing) a report.
-export const REPORTABLE_STATUSES = new Set(["sending", "sent", "paused"]);
+// Statuses whose content and audience can still change. A paused send isn't one: the rest would get another message.
+export const EDITABLE_STATUSES = new Set(["draft", "in_review", "approved", "cancelled", "failed"]);
+// Statuses that have produced (or are producing) a report. A failed or cancelled send shows why and what went out.
+export const REPORTABLE_STATUSES = new Set(["sending", "sent", "paused", "failed", "cancelled"]);
 
 export const CHANNEL_MAP = {
   email: { label: "Email", icon: Mail, variant: "info" },
@@ -86,10 +88,10 @@ export const OUTLINE_BUTTON =
   "border-border bg-transparent text-muted-foreground hover:bg-surface-active hover:text-foreground";
 export const DESTRUCTIVE_BUTTON = "bg-red-500/90 text-white hover:bg-red-500";
 
-export const formatNumber = (n) => (Number(n) || 0).toLocaleString("en-US");
+export const formatNumber = (n) => shown().number(n);
 
 // 0.4213 -> "42.1%"; null/undefined -> "—".
-export const formatRate = (r) => (r == null || Number.isNaN(r) ? "—" : `${(r * 100).toFixed(1)}%`);
+export const formatRate = (r) => (r == null || Number.isNaN(r) ? "—" : shown().percent(r * 100));
 
 export const rate = (n, d) => (Number(d) > 0 ? (Number(n) || 0) / Number(d) : null);
 
@@ -98,40 +100,35 @@ export const formatDate = (value) => {
   if (!value) return "—";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return shown().date(d);
 };
 
 export const formatDateTime = (value) => {
   if (!value) return "—";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+  return shown().dateTime(d);
 };
 
-// ISO -> value for <input type="datetime-local"> in the viewer's time zone.
-export const toLocalInput = (iso) => {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
-
-export const fromLocalInput = (value) => {
-  if (!value) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-};
+// ISO <-> the value of a date and time field, in the workspace's time zone.
+export const toLocalInput = (iso) => zoned.toLocalInput(iso, shown().timezone);
+export const fromLocalInput = (value) => zoned.fromLocalInput(value, shown().timezone);
 
 // The date a campaign sits on in lists and the calendar.
 export const campaignDate = (c) => c?.sentAt || c?.scheduledAt || null;
 
-// Open/click rates from the cached metrics rollup (delivered, falling back to recipients).
-export function campaignRates(metrics = {}) {
-  const base = Number(metrics.delivered) || Number(metrics.recipients) || 0;
+// Open/click rates from the cached metrics rollup, counting each person once so a rate never passes 100%.
+export function campaignRates(metrics) {
+  const m = metrics || {};
+  const base = Number(m.delivered) || Number(m.recipients) || 0;
+  const opened = Number(m.uniqueOpens ?? m.opens) || 0;
+  const clicked = Number(m.uniqueClicks ?? m.clicks) || 0;
   return {
-    recipients: Number(metrics.recipients) || 0,
-    openRate: rate(metrics.opens, base),
-    clickRate: rate(metrics.clicks, base),
+    base,
+    opened,
+    clicked,
+    recipients: Number(m.recipients) || 0,
+    openRate: rate(opened, base),
+    clickRate: rate(clicked, base),
   };
 }

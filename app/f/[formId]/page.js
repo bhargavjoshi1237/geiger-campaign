@@ -18,10 +18,10 @@ export async function generateMetadata({ params }) {
 export default async function HostedFormPage({ params, searchParams }) {
   await connection();
   const { formId } = await params;
-  const { status, message } = await searchParams;
+  const { status, reason } = await searchParams;
   const db = adminClient();
   if (!db) {
-    return <PublicMessage title="This form is unavailable">Hosted forms aren&apos;t configured on this deployment yet.</PublicMessage>;
+    return <PublicMessage title="This form is unavailable">Please try again later.</PublicMessage>;
   }
   const result = await loadPublicForm(db, formId);
   if (result.status === "missing") notFound();
@@ -42,7 +42,7 @@ export default async function HostedFormPage({ params, searchParams }) {
           </h1>
           {view.intro ? <p className="whitespace-pre-line text-base leading-7 text-muted-foreground">{view.intro}</p> : null}
         </div>
-        <PublicForm form={view} initialStatus={typeof status === "string" ? status : null} initialMessage={typeof message === "string" ? message : ""} />
+        <PublicForm form={view} initialStatus={typeof status === "string" ? status : null} initialReason={typeof reason === "string" ? reason : null} />
       </div>
     </PublicShell>
   );

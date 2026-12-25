@@ -90,6 +90,24 @@ export function ListEmptyState({ icon, filtersActive, title, description, onClea
   );
 }
 
+// The list couldn't be read: say so instead of showing an empty one.
+export function LoadFailedState({ icon, noun, onRetry }) {
+  return (
+    <div className="rounded-xl border border-border bg-surface-subtle">
+      <EmptyState
+        icon={icon}
+        title={`Couldn't load your ${noun}`}
+        description="Check your connection and try again."
+        action={
+          <Button variant="outline" className={OUTLINE_BUTTON} onClick={onRetry}>
+            Try again
+          </Button>
+        }
+      />
+    </div>
+  );
+}
+
 export function DeleteConfirmDialog({ target, title, name, description, onCancel, onConfirm, confirmLabel = "Delete" }) {
   return (
     <Dialog open={!!target} onOpenChange={(o) => !o && onCancel()}>

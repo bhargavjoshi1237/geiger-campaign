@@ -213,7 +213,7 @@ export function AdsConnectState({ status, title = "Connect a Meta ad account", d
     ? "Ask a workspace admin for the Manage ads permission to connect an account."
     : oauthReady
       ? description || "Campaign reads campaigns, insights and lead forms through the Meta Marketing API."
-      : "Meta login isn't configured on this deployment (META_APP_ID / META_APP_SECRET). You can still connect with a system user token.";
+      : "Facebook login isn't switched on yet. You can still connect with a system user token.";
 
   return (
     <div className="rounded-xl border border-border bg-surface-subtle">

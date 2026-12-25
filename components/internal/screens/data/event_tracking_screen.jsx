@@ -8,6 +8,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
@@ -24,7 +25,8 @@ import {
 import { InstallCard } from "./tracking/install_card";
 import { LiveStream } from "./tracking/live_stream";
 import { TrackingDebugger } from "./tracking/debugger";
-import { DANGER_BUTTON, DANGER_ICON_BUTTON, formatDateTime, formatNumber, OUTLINE_BUTTON, relativeTime } from "./shared/format";
+import { DANGER_BUTTON, DANGER_ICON_BUTTON, OUTLINE_BUTTON } from "./shared/format";
+import { useDataFormat } from "./shared/use_data_format";
 import {
   ActionMenu,
   Badge,
@@ -125,6 +127,9 @@ function CreateEventDialog({ open, onOpenChange, onCreate, taken }) {
 }
 
 function EventEditor({ record, counts24, counts7d, projectId, canEdit, onBack, onSave, onDelete }) {
+  const { count: formatNumber, countStat, formatDateTime, relativeTime } = useDataFormat();
+  // Counts that couldn't be read show a dash, not a zero.
+  const counted = (counts, key) => (counts ? countStat(counts[record.name]?.[key] ?? 0) : "—");
   const [description, setDescription] = useState(record.description);
   const [saving, setSaving] = useState(false);
   const dirty = description !== record.description;
@@ -133,12 +138,14 @@ function EventEditor({ record, counts24, counts7d, projectId, canEdit, onBack, o
 
   const save = async () => {
     setSaving(true);
-    await onSave(record.id, { description: description.trim() });
+    const saved = await onSave(record.id, { description: description.trim() });
     setSaving(false);
+    if (saved) setDescription(saved.description);
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={<h1 className="font-mono text-2xl font-semibold tracking-tight text-foreground md:text-3xl">{record.name}</h1>}
       status={stateOf(record)}
@@ -180,7 +187,7 @@ function EventEditor({ record, counts24, counts7d, projectId, canEdit, onBack, o
                   description={blocked ? "Blocked: new events with this name are dropped at ingest." : "Turn off to drop new events with this name at ingest (stored events stay)."}
                   control={<Switch checked={!blocked} disabled={!canEdit} aria-label="Accept this event" onCheckedChange={(on) => onSave(record.id, { status: on ? "active" : "blocked" })} />}
                 />
-                <SettingRow title="First seen" description="The first time this event arrived." control={<span className="text-sm text-muted-foreground">{formatDateTime(record.firstSeenAt, "Never")}</span>} />
+                <SettingRow title="First seen" description="The first time this event arrived." control={<span className="text-sm text-muted-foreground">{record.firstSeenAt ? formatDateTime(record.firstSeenAt) : "Never"}</span>} />
               </SettingsList>
             </SectionCard>
           ) : null}
@@ -207,9 +214,9 @@ function EventEditor({ record, counts24, counts7d, projectId, canEdit, onBack, o
               <StatsBar
                 columns={3}
                 stats={[
-                  { label: "Last 24 hours", value: formatNumber(counts24[record.name]?.events) },
-                  { label: "Last 7 days", value: formatNumber(counts7d[record.name]?.events), footer: `${formatNumber(counts7d[record.name]?.contacts)} contacts` },
-                  { label: "All time", value: formatNumber(record.totalCount) },
+                  { label: "Last 24 hours", value: counted(counts24, "events") },
+                  { label: "Last 7 days", value: counted(counts7d, "events"), footer: counts7d ? `${formatNumber(counts7d[record.name]?.contacts ?? 0)} contacts` : "" },
+                  { label: "All time", value: countStat(record.totalCount) },
                 ]}
               />
               <LiveStream projectId={projectId} name={record.name} compact />
@@ -226,9 +233,10 @@ export function EventTrackingScreen() {
   const { can } = useRbac();
   const canEdit = can(MANAGE);
   const canManageKeys = can("campaign.integration.manage");
+  const { count: formatNumber, countStat, relativeTime } = useDataFormat();
   const [definitions, setDefinitions] = useState([]);
-  const [counts24, setCounts24] = useState({});
-  const [counts7d, setCounts7d] = useState({});
+  const [counts24, setCounts24] = useState(null);
+  const [counts7d, setCounts7d] = useState(null);
   const [identified, setIdentified] = useState(null);
   const [publicKeys, setPublicKeys] = useState([]);
   const [selectedKeyId, setSelectedKeyId] = useState(null);
@@ -252,7 +260,7 @@ export function EventTrackingScreen() {
       countTrackingIdentities(projectId),
       listApiKeys(projectId),
     ]);
-    return { defs: defs ?? [], c24: c24 ?? {}, c7: c7 ?? {}, ids, keys: (keys ?? []).filter((k) => k.kind === "public" && k.status === "active") };
+    return { defs: defs ?? [], c24, c7, ids, keys: (keys ?? []).filter((k) => k.kind === "public" && k.status === "active") };
   }, [projectId]);
 
   const apply = (out) => {
@@ -290,12 +298,12 @@ export function EventTrackingScreen() {
 
   const stats = useMemo(
     () => [
-      { label: "Event types", value: formatNumber(definitions.length), footer: `${formatNumber(definitions.filter((d) => stateOf(d) === "active").length)} receiving data` },
-      { label: "Events · 24h", value: formatNumber(Object.values(counts24).reduce((s, c) => s + c.events, 0)) },
-      { label: "Events · all time", value: formatNumber(definitions.reduce((s, d) => s + d.totalCount, 0)) },
-      { label: "Identified visitors", value: identified == null ? "—" : formatNumber(identified), footer: "Browsers linked to a contact" },
+      { label: "Event types", value: countStat(definitions.length), footer: `${formatNumber(definitions.filter((d) => stateOf(d) === "active").length)} receiving data` },
+      { label: "Events · 24h", value: counts24 ? countStat(Object.values(counts24).reduce((s, c) => s + c.events, 0)) : "—" },
+      { label: "Events · all time", value: countStat(definitions.reduce((s, d) => s + d.totalCount, 0)) },
+      { label: "Identified visitors", value: identified == null ? "—" : countStat(identified), footer: "Browsers linked to a contact" },
     ],
-    [definitions, counts24, identified],
+    [definitions, counts24, identified, countStat, formatNumber],
   );
 
   const pager = usePagination(filtered, { resetKey: `${query}|${sourceFilter}|${statusFilter}` });
@@ -323,16 +331,20 @@ export function EventTrackingScreen() {
     if (!saved) {
       setDefinitions(previous);
       toast.error("Couldn't save the event.");
-      return;
+      return null;
     }
     setDefinitions((p) => p.map((d) => (d.id === id ? saved : d)));
     toast.success(patch.status ? (patch.status === "blocked" ? `Blocked ${saved.name}.` : `Accepting ${saved.name} again.`) : "Event saved.");
+    return saved;
   };
 
   const handleDelete = async (d) => {
     setDeleteTarget(null);
     setDefinitions((p) => p.filter((x) => x.id !== d.id));
-    if (d.id === recordId) closeRecord();
+    if (d.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (await softDeleteEventDefinition(d.id)) {
       toast.success(`Removed ${d.name} from the catalog.`);
     } else {
@@ -403,7 +415,7 @@ export function EventTrackingScreen() {
       ),
     },
     { key: "sources", header: "Sources", render: (d) => (d.sources.length ? <div className="flex flex-wrap gap-1">{d.sources.map((s) => <Badge key={s} variant="neutral">{s}</Badge>)}</div> : <span className="text-text-tertiary">—</span>) },
-    { key: "last24h", header: "Last 24h", className: "tabular-nums text-muted-foreground", render: (d) => formatNumber(counts24[d.name]?.events) },
+    { key: "last24h", header: "Last 24h", className: "tabular-nums text-muted-foreground", render: (d) => (counts24 ? formatNumber(counts24[d.name]?.events ?? 0) : "—") },
     { key: "total", header: "Total", className: "tabular-nums text-muted-foreground", render: (d) => formatNumber(d.totalCount) },
     { key: "lastSeen", header: "Last seen", className: "whitespace-nowrap text-muted-foreground", render: (d) => relativeTime(d.lastSeenAt) },
     { key: "status", header: "Status", className: "whitespace-nowrap", render: (d) => <StatusPill status={stateOf(d)} map={STATUS_MAP} /> },

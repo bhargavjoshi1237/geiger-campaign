@@ -47,6 +47,7 @@ import {
   useAiStatus,
   useGenerations,
 } from "./ai_shared";
+import { shown as formats } from "@/lib/settings/current_locale";
 
 const EMPTY_FORM = { goalType: "Acquisition", goal: "", audience: "all", offer: "", channel: "email", tone: "Friendly", constraints: "" };
 const CHANNEL_LABEL = Object.fromEntries(BRIEF_CHANNELS.map((c) => [c.value, c.label]));
@@ -99,7 +100,7 @@ function ScheduleBasis({ sendTime, suggestedSendAt }) {
   if (!sendTime.enough) {
     return (
       <p className="mt-2 text-xs text-text-tertiary">
-        Only {sendTime.opens.toLocaleString()} opens in the last 90 days — too little to ground a time, so treat this as a starting point to test.
+        Only {formats().number(sendTime.opens)} opens in the last 90 days — too little to ground a time, so treat this as a starting point to test.
       </p>
     );
   }
@@ -109,7 +110,7 @@ function ScheduleBasis({ sendTime, suggestedSendAt }) {
   return (
     <div className="mt-2 space-y-1 text-xs text-text-tertiary">
       <p>
-        Based on {sendTime.opens.toLocaleString()} opens across {sendTime.delivered.toLocaleString()} sends ({sendTime.timeZone}): opens peak {sendTime.peakOpen.label} (
+        Based on {formats().number(sendTime.opens)} opens across {formats().number(sendTime.delivered)} sends ({sendTime.timeZone}): opens peak {sendTime.peakOpen.label} (
         {Math.round(sendTime.peakOpen.share * 100)}% of opens).
         {sendTime.bestSentSlot ? ` Best tried send slot: ${sendTime.bestSentSlot.label} at ${formatPercent(sendTime.bestSentSlot.openRate)} opens.` : ""}
       </p>
@@ -191,7 +192,7 @@ function BriefView({ generation, sample, onReuse, onCreateDraft, creating, canCr
       </Section>
       <Section
         title="Audience"
-        aside={output.audience?.size != null ? <span className="text-xs tabular-nums text-text-tertiary">{output.audience.size.toLocaleString()} subscribed</span> : null}
+        aside={output.audience?.size != null ? <span className="text-xs tabular-nums text-text-tertiary">{formats().number(output.audience.size)} subscribed</span> : null}
       >
         <p className="text-sm text-muted-foreground">{brief.audienceRationale}</p>
       </Section>

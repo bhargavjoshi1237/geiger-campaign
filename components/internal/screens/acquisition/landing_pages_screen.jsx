@@ -23,12 +23,16 @@ import {
   Blocks,
 } from "lucide-react";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
+import { sameData } from "@/lib/workspace/same_data";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
+import { apiPost } from "@/lib/api/client";
 import {
   ActionMenu,
   Badge,
@@ -89,6 +93,7 @@ import {
   percent,
 } from "./constants";
 import { ConfigNotice, CopyField, DeleteDialog, copyText, useAcquisitionStatus } from "./shared";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const STATUS_FILTER_OPTIONS = filterOptions("All statuses", PAGE_STATUS_MAP);
 
@@ -192,9 +197,23 @@ function PageEditor({ record, projectId, forms, brand, status, baseUrl, canEdit,
   const [seoPicker, setSeoPicker] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
   const setSeo = (key) => (value) => setDraft((d) => ({ ...d, seo: { ...d.seo, [key]: value } }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record));
+  const dirty = !sameData(draft, toDraft(record));
   const published = record.status === "published";
   const url = baseUrl && draft.slug ? `${baseUrl}/p/${slugify(draft.slug)}` : "";
+
+  // Anyone with the link can see the saved page for a week, before it's published.
+  const [previewLink, setPreviewLink] = useState({ url: "", error: "" });
+  const canPreview = canEdit && !published;
+  useEffect(() => {
+    if (!canPreview) return undefined;
+    let alive = true;
+    apiPost(`/api/projects/${projectId}/acquisition/pages/${record.id}/preview`, {}).then((res) => {
+      if (alive) setPreviewLink(res.ok ? { url: res.data.url, error: "" } : { url: "", error: res.error || "Couldn't create a preview link." });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [canPreview, projectId, record.id]);
 
   const previewForms = useMemo(() => Object.fromEntries(forms.map((f) => [f.id, publicFormView(f)])), [forms]);
   const previewPage = useMemo(() => ({ id: record.id, blocks: draft.blocks, formId: draft.formId }), [record.id, draft.blocks, draft.formId]);
@@ -208,23 +227,26 @@ function PageEditor({ record, projectId, forms, brand, status, baseUrl, canEdit,
     const slug = slugify(draft.slug) || slugify(name);
     if (!slug) {
       toast.error("The page needs a URL.");
-      return;
+      return false;
     }
     setSaving(true);
     const ok = await onSave(record.id, { ...draft, ...patch, name, slug }, message);
     setSaving(false);
     if (ok) setDraft((d) => ({ ...d, name, slug }));
+    return ok;
   };
+  const unsaved = useUnsavedChanges(dirty && canEdit, { description: "Your edits to this page haven't been saved.", onSave: () => save() });
 
   const performance = [
     { label: "Visits", value: record.views ? formatNumber(record.views) : "—", icon: Eye, hint: record.views ? "One per visitor session" : "No traffic yet" },
     { label: "Conversions", value: record.conversions ? formatNumber(record.conversions) : "—", icon: MousePointerClick, hint: "Form submissions on this page" },
-    { label: "Conversion rate", value: percent(record.conversions, record.views), icon: Target, hint: "Conversions per visit" },
+    { label: "Conversion rate", value: statValue(percent(record.conversions, record.views)), icon: Target, hint: "Conversions per visit" },
   ];
 
   return (
     <EditorShell
-      back={{ label: "Back", onClick: onBack }}
+      back={{ label: "Back", onClick: () => unsaved.guard(onBack) }}
+      after={unsaved.dialog}
       title={
         <InlineTitleInput
           value={draft.name}
@@ -249,6 +271,13 @@ function PageEditor({ record, projectId, forms, brand, status, baseUrl, canEdit,
             <Button variant="outline" className={OUTLINE_BUTTON} asChild>
               <a href={url} target="_blank" rel="noopener noreferrer">
                 <ExternalLink className="h-4 w-4" /> View
+              </a>
+            </Button>
+          ) : null}
+          {canPreview && previewLink.url ? (
+            <Button variant="outline" className={OUTLINE_BUTTON} asChild>
+              <a href={previewLink.url} target="_blank" rel="noopener noreferrer" title={dirty ? "Shows the last saved version" : undefined}>
+                <Eye className="h-4 w-4" /> Preview
               </a>
             </Button>
           ) : null}
@@ -357,7 +386,7 @@ function PageEditor({ record, projectId, forms, brand, status, baseUrl, canEdit,
           {active === "publishing" ? (
             <div className="space-y-6">
               {status && !status.ingestConfigured ? (
-                <ConfigNotice title="Pages can't be served on this deployment">Set SUPABASE_SERVICE_ROLE_KEY on the server so /p/ pages and their forms work.</ConfigNotice>
+                <ConfigNotice title="Pages can't be opened yet">Public pages aren&apos;t switched on for this workspace yet.</ConfigNotice>
               ) : null}
               <SectionCard bare title="Address & form" description="The page's URL and the form its form blocks use by default.">
                 <div className="grid gap-4 sm:grid-cols-2">
@@ -386,8 +415,17 @@ function PageEditor({ record, projectId, forms, brand, status, baseUrl, canEdit,
                 </div>
               </SectionCard>
               <SectionCard title="Public address">
-                <CopyField value={url} copyMessage="Page link copied." hint={published ? "Live now." : "Answers once the page is published."} />
+                <CopyField value={url} copyMessage="Page link copied." hint={published ? "Live now." : "Works once the page is published."} />
               </SectionCard>
+              {canPreview ? (
+                <SectionCard title="Preview link" description="Share the page before it's published. Anyone with this link can see the last saved version.">
+                  {previewLink.url ? (
+                    <CopyField value={previewLink.url} copyMessage="Preview link copied." hint="Works for 7 days. Visits aren't counted and forms don't submit." />
+                  ) : (
+                    <p className="text-sm text-text-secondary">{previewLink.error || "Creating the link…"}</p>
+                  )}
+                </SectionCard>
+              ) : null}
               {canEdit && record.status !== "archived" ? (
                 <SectionCard bare title="Availability" description="Take the page offline once it's no longer needed.">
                   <SettingsList>
@@ -470,7 +508,7 @@ export function LandingPagesScreen() {
       { label: "Pages", value: formatNumber(pages.length) },
       { label: "Published", value: formatNumber(pages.filter((p) => p.status === "published").length) },
       { label: "Visits", value: formatNumber(views) },
-      { label: "Conversion", value: percent(conversions, views) },
+      { label: "Conversion", value: statValue(percent(conversions, views)) },
     ];
   }, [pages]);
 
@@ -540,12 +578,13 @@ export function LandingPagesScreen() {
     toast.success("Page duplicated as a draft.");
   };
 
-  const handleCopyLink = (p) => {
-    if (p.status !== "published") {
-      toast.info(`"${p.name}" isn't published, so its link shows not found.`);
+  const handleCopyPreview = async (p) => {
+    const res = await apiPost(`/api/projects/${projectId}/acquisition/pages/${p.id}/preview`, {});
+    if (!res.ok) {
+      toast.error(res.error || "Couldn't create a preview link.");
       return;
     }
-    copyText(`${baseUrl}/p/${p.slug}`, "Page link copied.");
+    copyText(res.data.url, "Preview link copied. It works for 7 days.");
   };
 
   const handleDelete = async (p) => {
@@ -558,7 +597,10 @@ export function LandingPagesScreen() {
       return;
     }
     setPages((prev) => prev.filter((x) => x.id !== p.id));
-    if (recordId === p.id) closeRecord();
+    if (recordId === p.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success(`Deleted "${p.name}".`);
   };
 
@@ -639,7 +681,8 @@ export function LandingPagesScreen() {
             items={[
               { label: canEdit ? "Edit" : "Open", icon: Pencil, onSelect: () => openRecord(p.id) },
               canEdit && { label: "Duplicate", icon: Copy, onSelect: () => handleDuplicate(p) },
-              { label: "Copy link", icon: Link2, onSelect: () => handleCopyLink(p) },
+              p.status === "published" && { label: "Copy link", icon: Link2, onSelect: () => copyText(`${baseUrl}/p/${p.slug}`, "Page link copied.") },
+              p.status !== "published" && canEdit && { label: "Copy preview link", icon: Link2, onSelect: () => handleCopyPreview(p) },
               p.status === "published" && baseUrl && { label: "View live page", icon: ExternalLink, href: `${baseUrl}/p/${p.slug}` },
               canEdit && { separator: true },
               canEdit && { label: "Delete", icon: Trash2, destructive: true, onSelect: () => setDeleteTarget(p) },

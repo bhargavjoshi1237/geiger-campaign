@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { createElement, useState } from "react";
 import { File as FileIcon, FileImage, FileSpreadsheet, FileText, FileVideo } from "lucide-react";
 import { cn } from "@geiger/ui";
 import { extOf } from "@/lib/content/files";
@@ -21,7 +21,6 @@ export function assetIcon(asset) {
 
 export function AssetThumb({ asset, className, controls = false }) {
   const [broken, setBroken] = useState(false);
-  const Icon = assetIcon(asset);
   if (asset?.url && !broken && asset.kind === "image") {
     // eslint-disable-next-line @next/next/no-img-element
     return <img src={asset.url} alt={asset.altText || ""} className={className} loading="lazy" onError={() => setBroken(true)} />;
@@ -31,7 +30,7 @@ export function AssetThumb({ asset, className, controls = false }) {
   }
   return (
     <div className={cn("flex items-center justify-center bg-surface-card", className)}>
-      <Icon className="h-8 w-8 text-text-tertiary" aria-hidden="true" />
+      {createElement(assetIcon(asset), { className: "h-8 w-8 text-text-tertiary", "aria-hidden": "true" })}
     </div>
   );
 }

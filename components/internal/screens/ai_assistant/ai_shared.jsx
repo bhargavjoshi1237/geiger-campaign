@@ -29,6 +29,7 @@ import { appendCopyToDocument } from "@/lib/ai/drafts";
 import { listCampaigns, updateCampaign } from "@/lib/supabase/campaigns";
 import { getGeneration, listGenerations, softDeleteGeneration } from "@/lib/supabase/ai_generations";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { shown } from "@/lib/settings/current_locale";
 
 // Shared pieces of the AI assistant screens: provider status + honest notices, generation history, the
 // deterministic check list, clipboard copy and "apply to a draft campaign".
@@ -40,7 +41,7 @@ export function formatWhen(iso) {
   return new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-export const formatPercent = (v, digits = 1) => (v == null ? "—" : `${(v * 100).toFixed(digits)}%`);
+export const formatPercent = (v, digits = 1) => (v == null ? "—" : shown().percent(v * 100, digits));
 
 // { loading, configured, model, sample, error } from GET /api/projects/:id/ai.
 export function useAiStatus(projectId) {
@@ -99,8 +100,8 @@ export function AiStatusNotice({ status, canUse, fallback }) {
   }
   if (!status.configured) {
     return (
-      <Notice icon={AlertTriangle} tone="warning" title="AI isn't configured on this deployment">
-        Set CAMPAIGN_LLM_BASE_URL, CAMPAIGN_LLM_API_KEY and CAMPAIGN_LLM_MODEL (any OpenAI-compatible provider) on the server.
+      <Notice icon={AlertTriangle} tone="warning" title="AI isn't switched on yet">
+        No AI model is connected to this workspace, so nothing can be written for you.
         {fallback ? ` ${fallback}` : ""}
       </Notice>
     );

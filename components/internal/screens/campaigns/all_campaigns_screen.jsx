@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Copy, Loader2, Mail, Megaphone, Pause, Pencil, Play, Plus, Trash2, Undo2 } from "lucide-react";
+import { Ban, Copy, FastForward, Loader2, Mail, Megaphone, Pause, Pencil, Play, Plus, RotateCcw, Trash2, Undo2 } from "lucide-react";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
@@ -27,10 +27,10 @@ import {
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
-import { campaignCopyInput, createCampaign, listCampaigns, softDeleteCampaign, updateCampaign } from "@/lib/supabase/campaigns";
+import { campaignCopyInput, createCampaign, getCampaign, listCampaigns, softDeleteCampaign } from "@/lib/supabase/campaigns";
 import { listEmailTemplates, markEmailTemplateUsed } from "@/lib/supabase/email_templates";
 import { getUser } from "@/lib/supabase/user";
-import { cancelCampaign, sendCampaign } from "@/lib/campaigns/api";
+import { cancelCampaign, continueCampaign, pauseCampaign, resumeCampaign, retryCampaign } from "@/lib/campaigns/api";
 import { defaultAb } from "@/lib/campaigns/ab";
 import { emptyDocument } from "@/lib/email/blocks";
 import { EMAIL_STARTERS } from "@/lib/email/starters";
@@ -62,9 +62,19 @@ import {
   StatusPill,
   Toolbar,
 } from "@geiger/ui";
+import { statValue } from "@/components/internal/shared/stat_value";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 
 const BLANK = "blank";
 const EMPTY_FORM = { name: "", type: "regular", channel: "email", start: BLANK };
+const REFRESH_MS = 15_000;
+
+// What went wrong with a campaign, in one line, or null.
+function campaignProblem(c) {
+  if (c.sendError && ["failed", "paused", "cancelled"].includes(c.status)) return c.sendError;
+  const failed = Number(c.metrics?.failed) || 0;
+  return failed && c.status === "sent" ? `${formatNumber(failed)} ${failed === 1 ? "message" : "messages"} failed` : null;
+}
 
 // The starting document (and inbox copy) for a new campaign.
 export function startingContent(start, templates) {
@@ -229,6 +239,22 @@ export function AllCampaignsScreen() {
     };
   }, [projectId]);
 
+  // Keeps a send that is under way current while the list is open.
+  const sending = !recordId && campaigns.some((c) => c.status === "sending");
+  useEffect(() => {
+    if (!projectId || !sending) return undefined;
+    let alive = true;
+    const timer = setInterval(async () => {
+      if (document.visibilityState !== "visible") return;
+      const rows = await listCampaigns(projectId);
+      if (alive && rows) setCampaigns(rows);
+    }, REFRESH_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [projectId, sending]);
+
   const canEdit = can("campaign.campaign.edit");
   const canSend = can("campaign.campaign.send");
   const canDelete = can("campaign.campaign.delete");
@@ -248,17 +274,16 @@ export function AllCampaignsScreen() {
     const sent = campaigns.filter((c) => c.status === "sent" || c.status === "sending");
     const totals = sent.reduce(
       (t, c) => {
-        const m = c.metrics || {};
-        const base = Number(m.delivered) || Number(m.recipients) || 0;
-        return { base: t.base + base, opens: t.opens + (Number(m.opens) || 0), clicks: t.clicks + (Number(m.clicks) || 0) };
+        const { base, opened, clicked } = campaignRates(c.metrics);
+        return { base: t.base + base, opens: t.opens + opened, clicks: t.clicks + clicked };
       },
       { base: 0, opens: 0, clicks: 0 },
     );
     return [
       { label: "Sent", value: formatNumber(campaigns.filter((c) => c.status === "sent").length) },
       { label: "Scheduled", value: formatNumber(campaigns.filter((c) => c.status === "scheduled").length) },
-      { label: "Avg. open rate", value: formatRate(rate(totals.opens, totals.base)) },
-      { label: "Avg. click rate", value: formatRate(rate(totals.clicks, totals.base)) },
+      { label: "Avg. open rate", value: statValue(formatRate(rate(totals.opens, totals.base))) },
+      { label: "Avg. click rate", value: statValue(formatRate(rate(totals.clicks, totals.base))) },
     ];
   }, [campaigns]);
 
@@ -266,13 +291,9 @@ export function AllCampaignsScreen() {
 
   const replace = (updated) => setCampaigns((p) => p.map((c) => (c.id === updated.id ? updated : c)));
 
-  // The sender most recently used, so new campaigns start with it.
-  const lastSender = () => campaigns.find((c) => c.fromEmail) || {};
-
   const handleCreate = async (form) => {
     const user = await getUser();
     const start = form.channel === "email" ? startingContent(form.start, templates) : { content: { body: "" } };
-    const sender = lastSender();
     const input = {
       id: crypto.randomUUID(),
       name: form.name.trim(),
@@ -281,13 +302,11 @@ export function AllCampaignsScreen() {
       status: "draft",
       subject: start.subject || "",
       preheader: start.preheader || "",
-      fromName: sender.fromName || "",
-      fromEmail: sender.fromEmail || "",
-      replyTo: sender.replyTo || "",
       content: start.content,
       templateId: start.templateId || null,
       audience: {},
-      sendStrategy: { mode: "now" },
+      // Empty follows the workspace's send-time defaults until someone picks a timing.
+      sendStrategy: {},
       ab: form.type === "ab_test" ? { ...defaultAb(), enabled: true } : {},
       createdBy: user?.id ?? null,
     };
@@ -318,37 +337,21 @@ export function AllCampaignsScreen() {
     if (recordId) openRecord(created.id);
   };
 
-  const handleCancel = async (c) => {
-    const res = await cancelCampaign(projectId, c.id);
-    if (!res.ok) {
-      toast.error(res.error || "Couldn't cancel the send.");
-      return;
-    }
-    replace({ ...c, status: res.data?.status || "draft", scheduledAt: null });
-    toast.success(`Cancelled “${c.name}”.`);
+  // Runs one send action, then shows the campaign as the server left it.
+  const act = async (c, call, done, failed) => {
+    const res = await call(projectId, c.id);
+    if (res.ok) toast.success(done(res.data));
+    else toast.error(res.error || failed);
+    const fresh = await getCampaign(projectId, c.id);
+    if (fresh) replace(fresh);
   };
-
-  const handlePause = async (c) => {
-    replace({ ...c, status: "paused" });
-    const updated = await updateCampaign(c.id, { status: "paused" });
-    if (!updated) {
-      replace(c);
-      toast.error("Couldn't pause the campaign.");
-      return;
-    }
-    replace(updated);
-    toast.success(`Paused “${c.name}”.`);
-  };
-
-  const handleResume = async (c) => {
-    const res = await sendCampaign(projectId, c.id, { mode: "now", strategy: { mode: "now" } });
-    if (!res.ok) {
-      toast.error(res.error || "Couldn't resume the campaign.");
-      return;
-    }
-    replace({ ...c, status: res.data?.status || "sending" });
-    toast.success(`Resumed “${c.name}”.`);
-  };
+  const handleCancel = (c) =>
+    act(c, cancelCampaign, (d) => (d?.status === "draft" ? `“${c.name}” is off the schedule. It's a draft again.` : `Cancelled “${c.name}”. Nobody else will get it.`), "Couldn't cancel the send.");
+  const handlePause = (c) => act(c, pauseCampaign, () => `Paused “${c.name}”.`, "Couldn't pause the campaign.");
+  const handleResume = (c) => act(c, resumeCampaign, () => `Resumed “${c.name}” for the remaining recipients.`, "Couldn't resume the campaign.");
+  const handleContinue = (c) => act(c, continueCampaign, () => `Sending “${c.name}” again.`, "Couldn't continue the send.");
+  const handleRetry = (c) =>
+    act(c, retryCampaign, (d) => `Trying ${formatNumber(d?.retrying)} failed ${Number(d?.retrying) === 1 ? "message" : "messages"} again.`, "Couldn't retry the failed messages.");
 
   const handleDelete = async (c) => {
     setDeleting(true);
@@ -360,7 +363,10 @@ export function AllCampaignsScreen() {
       return;
     }
     setCampaigns((p) => p.filter((x) => x.id !== c.id));
-    if (c.id === recordId) closeRecord();
+    if (c.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success(`Deleted “${c.name}”.`);
   };
 
@@ -421,7 +427,6 @@ export function AllCampaignsScreen() {
         </div>
       ),
     },
-    { key: "type", header: "Type", className: "whitespace-nowrap text-muted-foreground", render: (c) => TYPE_MAP[c.type]?.label || c.type },
     {
       key: "channel",
       header: "Channel",
@@ -429,13 +434,42 @@ export function AllCampaignsScreen() {
         const meta = CHANNEL_MAP[c.channel];
         const Icon = meta?.icon || Mail;
         return (
-          <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-            <Icon className="h-3.5 w-3.5" /> {meta?.label || c.channel}
-          </span>
+          <div className="flex flex-col gap-0.5 whitespace-nowrap">
+            <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+              <Icon className="h-3.5 w-3.5" /> {meta?.label || c.channel}
+            </span>
+            {c.type !== "regular" ? <span className="text-xs text-text-secondary">{TYPE_MAP[c.type]?.label || c.type}</span> : null}
+          </div>
         );
       },
     },
-    { key: "status", header: "Status", className: "whitespace-nowrap", render: (c) => <StatusPill status={c.status} map={CAMPAIGN_STATUS_MAP} /> },
+    {
+      key: "sender",
+      header: "Sender",
+      render: (c) => {
+        if (c.channel !== "email") return <span className="text-text-secondary">—</span>;
+        const replyTo = c.replyTo || c.fromEmail;
+        return (
+          <div className="flex max-w-[180px] flex-col gap-0.5">
+            <span className="truncate text-sm text-muted-foreground">{c.fromName || "Default sender"}</span>
+            <span className="truncate text-xs text-text-secondary" title={replyTo || undefined}>{replyTo ? `Replies to ${replyTo}` : "Default reply-to"}</span>
+          </div>
+        );
+      },
+    },
+    {
+      key: "status",
+      header: "Status",
+      render: (c) => {
+        const problem = campaignProblem(c);
+        return (
+          <div className="flex max-w-[240px] flex-col items-start gap-1">
+            <StatusPill status={c.status} map={CAMPAIGN_STATUS_MAP} />
+            {problem ? <span className="line-clamp-2 text-xs text-text-secondary" title={problem}>{problem}</span> : null}
+          </div>
+        );
+      },
+    },
     {
       key: "recipients",
       header: "Recipients",
@@ -472,7 +506,10 @@ export function AllCampaignsScreen() {
             canEdit && { label: "Duplicate", icon: Copy, onSelect: () => handleDuplicate(c) },
             canSend && c.status === "scheduled" && { label: "Cancel schedule", icon: Undo2, onSelect: () => handleCancel(c) },
             canSend && c.status === "sending" && { label: "Pause", icon: Pause, onSelect: () => handlePause(c) },
+            canSend && c.status === "sending" && { label: "Continue sending", icon: FastForward, onSelect: () => handleContinue(c) },
             canSend && c.status === "paused" && { label: "Resume", icon: Play, onSelect: () => handleResume(c) },
+            canSend && c.status === "paused" && { label: "Cancel send", icon: Ban, onSelect: () => handleCancel(c) },
+            canSend && ["sent", "failed", "cancelled"].includes(c.status) && Number(c.metrics?.failed) > 0 && { label: "Retry failed", icon: RotateCcw, onSelect: () => handleRetry(c) },
             { separator: true },
             canDelete && c.status !== "sending" && { label: "Delete", icon: Trash2, destructive: true, onSelect: () => setDeleteTarget(c) },
           ]}
@@ -485,7 +522,7 @@ export function AllCampaignsScreen() {
     <MainScreenWrapper>
       <ScreenHeader
         title="All Campaigns"
-        description="Every email, SMS and push campaign in this project, from draft to report."
+        description="Every email, SMS, WhatsApp and push campaign in this project, from draft to report."
         actions={
           canEdit ? (
             <Button onClick={() => setCreateOpen(true)}>
@@ -520,7 +557,7 @@ export function AllCampaignsScreen() {
                 <EmptyState
                   icon={Megaphone}
                   title={filtersActive ? "No matches" : "No campaigns yet"}
-                  description={filtersActive ? "Try a different search or filter." : "Create a campaign to reach your audience by email, SMS or push."}
+                  description={filtersActive ? "Try a different search or filter." : "Create a campaign to reach your audience by email, SMS, WhatsApp or push."}
                   action={
                     filtersActive ? (
                       <Button variant="outline" className={OUTLINE_BUTTON} onClick={clearFilters}>

@@ -1,4 +1,5 @@
 // Audience area lookups and formatters (config only — rows come from the data layer).
+import { shown, shownDay } from "@/lib/settings/current_locale";
 
 export const OUTLINE_BUTTON =
   "border-border bg-transparent text-muted-foreground hover:bg-surface-active hover:text-foreground";
@@ -66,19 +67,18 @@ export const TRIGGER_LABELS = {
   attribute: "Matches a condition",
 };
 
-const DATE_FMT = { month: "short", day: "numeric", year: "numeric" };
-
 export function formatDate(iso) {
   if (!iso) return "—";
-  const t = Date.parse(String(iso).length === 10 ? `${iso}T00:00:00` : iso);
-  return Number.isFinite(t) ? new Date(t).toLocaleDateString("en-US", DATE_FMT) : "—";
+  if (String(iso).length === 10) return shownDay(iso);
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? shown().date(t) : "—";
 }
 
 export function formatDateTime(iso) {
   if (!iso) return "—";
   const t = Date.parse(iso);
   return Number.isFinite(t)
-    ? new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })
+    ? shown().dateTime(t)
     : "—";
 }
 
@@ -97,7 +97,7 @@ export function timeAgo(iso, now) {
   return formatDate(iso);
 }
 
-export const number = (n) => (Number(n) || 0).toLocaleString("en-US");
+export const number = (n) => shown().number(n);
 
 export const plural = (n, one, many = `${one}s`) => `${number(n)} ${n === 1 ? one : many}`;
 

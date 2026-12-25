@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { clientIp } from "@/lib/acquisition/server/request";
+import { overLimit } from "@/lib/acquisition/server/throttle";
 import { adminClient } from "@/lib/supabase/admin";
 import { recordEvent } from "@/lib/events/record";
 import { verifyToken } from "@/lib/server/tokens";
@@ -19,7 +21,9 @@ export async function GET(request) {
     return new NextResponse("This link has expired.", { status: 400, headers: { "content-type": "text/plain; charset=utf-8" } });
   }
   const db = adminClient();
-  if (db && payload.p) {
+  // Over the limit the visitor still gets where they're going; the click just isn't counted.
+  const counted = !overLimit(`chat_click:${clientIp(request) || "unknown"}`, { limit: 60, windowMs: 60_000 });
+  if (db && payload.p && counted) {
     await recordEvent(db, {
       projectId: payload.p,
       contactId: payload.c || null,

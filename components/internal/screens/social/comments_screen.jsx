@@ -41,6 +41,7 @@ import { listCommentThreads } from "@/lib/supabase/social_comments";
 import { networkForChannel, networkLabel } from "@/lib/social/networks";
 import { ConnectAccountsNotice, LoadingPanel, NetworkIcon, useNow, useSocialAccounts } from "./social_kit";
 import { COMMENT_STATE_MAP, NETWORK_FILTER_OPTIONS, OUTLINE_BUTTON, excerpt, formatDateTime, formatNumber, formatRelative } from "./constants";
+import { shown } from "@/lib/settings/current_locale";
 
 // Mirrors lib/social/comment_actions SUPPORTED_ACTIONS (server-only file): what each network's API allows.
 const SUPPORTED = {
@@ -116,7 +117,7 @@ function ReplyDialog({ target, onOpenChange, onSend }) {
         </DialogHeader>
         <div className="grid gap-4">
           <blockquote className="rounded-lg border border-border bg-surface-card px-3 py-2 text-sm text-text-secondary">{excerpt(target?.text, 280)}</blockquote>
-          <Field label="Reply" htmlFor="comment-reply" hint={`${text.length.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")}`}>
+          <Field label="Reply" htmlFor="comment-reply" hint={`${shown().number(text.length)} / ${shown().number(limit)}`}>
             <Textarea id="comment-reply" rows={4} maxLength={limit} value={text} onChange={(e) => setText(e.target.value)} autoFocus placeholder="Thanks for asking — " />
           </Field>
         </div>

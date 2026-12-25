@@ -1,6 +1,8 @@
 import { badRequest, handle, notFound, readJson } from "@/lib/server/http";
 import { resolveSdkContact, resolveSdkProject } from "@/lib/channels/sdk";
 import { findChannelConnection } from "@/lib/channels/connect";
+import { limitByIp } from "@/lib/channels/limits";
+import { requestUrlError } from "@/lib/data/net";
 import { requireAdminDb } from "@/lib/channels/route_context";
 
 export const runtime = "nodejs";
@@ -10,11 +12,12 @@ export const runtime = "nodejs";
 // Passing user + hash (identity verification, as for in-app) links the subscription to that contact.
 export async function POST(request) {
   return handle("public.push.subscribe", async () => {
+    limitByIp(request, "push_subscribe", { limit: 30 });
     const db = requireAdminDb();
     const body = await readJson(request);
     const { projectId } = await resolveSdkProject(db, request, body);
     const endpoint = String(body.subscription?.endpoint || body.endpoint || "");
-    if (!/^https:\/\//.test(endpoint)) throw badRequest("A PushSubscription endpoint is required.");
+    if (requestUrlError(endpoint) || endpoint.length > 2000) throw badRequest("A PushSubscription endpoint is required.");
 
     if (body.action === "unsubscribe") {
       await db.from("push_subscriptions").update({ status: "unsubscribed" }).eq("project_id", projectId).eq("endpoint", endpoint);
@@ -35,7 +38,7 @@ export async function POST(request) {
           project_id: projectId,
           connection_id: connection.id,
           endpoint,
-          keys: { p256dh: String(keys.p256dh), auth: String(keys.auth) },
+          keys: { p256dh: String(keys.p256dh).slice(0, 200), auth: String(keys.auth).slice(0, 100) },
           platform: "web",
           status: "active",
           user_agent: (request.headers.get("user-agent") || "").slice(0, 300),

@@ -7,6 +7,7 @@ import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers"
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import {
@@ -58,8 +59,9 @@ import { getUser } from "@/lib/supabase/user";
 import { STAGE_COLORS, STAGE_COLOR_KEYS } from "@/lib/crm/constants";
 import { weightedValue } from "@/lib/crm/forecast";
 import { stageMetrics } from "@/lib/crm/stage_metrics";
-import { formatDays, moneySummary, percent } from "@/lib/crm/format";
+import { formatDays, percent } from "@/lib/crm/format";
 import { DeleteDialog, OUTLINE_BTN, PRIMARY_BTN, StageDot } from "./crm_shared";
+import { useCrmFormat } from "./use_crm_format";
 
 const PIPELINE_NAV = [
   { key: "stages", label: "Stages", icon: KanbanSquare, desc: "Board order, win probability and colour for each stage." },
@@ -96,6 +98,7 @@ function ColorPicker({ value, onChange, disabled }) {
 }
 
 function StageEditor({ stages, onChange, openCounts, canEdit }) {
+  const { count } = useCrmFormat();
   const update = (i, patch) => onChange(stages.map((s, idx) => (idx === i ? { ...s, ...patch } : s)));
   const move = (i, dir) => {
     const next = [...stages];
@@ -152,7 +155,7 @@ function StageEditor({ stages, onChange, openCounts, canEdit }) {
                     />
                     <span className="text-sm text-text-secondary">%</span>
                   </div>
-                  <span className="hidden text-sm tabular-nums text-muted-foreground sm:block">{open.toLocaleString("en-US")}</span>
+                  <span className="hidden text-sm tabular-nums text-muted-foreground sm:block">{count(open)}</span>
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -183,6 +186,7 @@ function StageEditor({ stages, onChange, openCounts, canEdit }) {
 }
 
 function PipelinePerformance({ pipeline, deals, activities }) {
+  const { count, moneySummary } = useCrmFormat();
   const metrics = useMemo(() => stageMetrics(pipeline, deals, activities), [pipeline, deals, activities]);
   const won = moneySummary(metrics.won, (d) => d.value);
   const weighted = moneySummary(metrics.open, (d) => weightedValue(d, pipeline));
@@ -211,9 +215,9 @@ function PipelinePerformance({ pipeline, deals, activities }) {
       header: "In stage now",
       align: "right",
       className: "whitespace-nowrap tabular-nums text-foreground",
-      render: (r) => `${r.inStage.length} · ${moneySummary(r.inStage, (d) => d.value).value}`,
+      render: (r) => `${r.inStage.length} · ${moneySummary(r.inStage, (d) => d.value).text}`,
     },
-    { key: "entered", header: "Entered", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => r.entered.toLocaleString("en-US") },
+    { key: "entered", header: "Entered", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => count(r.entered) },
     {
       key: "conversion",
       header: "Moved forward",
@@ -232,7 +236,7 @@ function PipelinePerformance({ pipeline, deals, activities }) {
           </span>
         ),
     },
-    { key: "lost", header: "Lost here", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => r.lostHere.toLocaleString("en-US") },
+    { key: "lost", header: "Lost here", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => count(r.lostHere) },
     { key: "velocity", header: "Avg. time in stage", align: "right", className: "whitespace-nowrap tabular-nums text-muted-foreground", render: (r) => formatDays(r.avgDays) },
   ];
 
@@ -318,6 +322,7 @@ function CreatePipelineForm({ onClose, onCreate }) {
 
 // Deleting a pipeline with deals re-homes them first.
 function DeletePipelineDialog({ target, pipelines, dealCount, onCancel, onConfirm }) {
+  const { count } = useCrmFormat();
   const others = pipelines.filter((p) => p.id !== target?.id);
   const [moveTo, setMoveTo] = useState(null);
   const [pending, setPending] = useState(false);
@@ -349,7 +354,7 @@ function DeletePipelineDialog({ target, pipelines, dealCount, onCancel, onConfir
         <DialogHeader>
           <DialogTitle>Delete pipeline</DialogTitle>
           <DialogDescription>
-            <span className="font-medium text-foreground">{target.name}</span> has {dealCount.toLocaleString("en-US")} {dealCount === 1 ? "deal" : "deals"}.{" "}
+            <span className="font-medium text-foreground">{target.name}</span> has {count(dealCount)} {dealCount === 1 ? "deal" : "deals"}.{" "}
             {blocked ? "Create another pipeline to move them to before deleting this one." : "They move to the first stage of the pipeline you pick, keeping their won / lost status."}
           </DialogDescription>
         </DialogHeader>
@@ -429,6 +434,7 @@ function PipelineEditor({ pipeline, deals, activities, canEdit, onBack, onSave, 
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Pipelines", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -530,7 +536,7 @@ export function PipelinesScreen() {
     Promise.all([
       listPipelines(projectId),
       listDeals(projectId),
-      listActivities(projectId, { relatedType: "deal", kinds: ["stage_change", "system"], limit: 5000 }),
+      listActivities(projectId, { relatedType: "deal", kinds: ["stage_change", "system"], limit: 50_000 }),
       getUser(),
     ]).then(([pipelineRows, dealRows, activityRows, user]) => {
       if (!alive) return;
@@ -547,6 +553,7 @@ export function PipelinesScreen() {
   }, [projectId]);
 
   const loading = loadedFor !== projectId;
+  const { count, countStat, moneySummary } = useCrmFormat();
 
   const rows = useMemo(
     () =>
@@ -559,12 +566,12 @@ export function PipelinesScreen() {
           ...p,
           dealCount: own.length,
           openCount: open.length,
-          openValue: moneySummary(open, (d) => d.value).value,
-          weighted: moneySummary(open, (d) => weightedValue(d, p)).value,
+          openValue: moneySummary(open, (d) => d.value).text,
+          weighted: moneySummary(open, (d) => weightedValue(d, p)).text,
           winRate: percent(won, won + lost),
         };
       }),
-    [pipelines, deals],
+    [pipelines, deals, moneySummary],
   );
   const pager = usePagination(rows);
 
@@ -576,12 +583,12 @@ export function PipelinesScreen() {
     const weighted = moneySummary(open, (d) => weightedValue(d, byId.get(d.pipelineId)));
     const winRate = percent(won, won + lost);
     return [
-      { label: "Pipelines", value: pipelines.length.toLocaleString("en-US"), footer: `${pipelines.reduce((s, p) => s + p.stages.length, 0)} stages in total` },
-      { label: "Open deals", value: open.length.toLocaleString("en-US"), footer: "Across every pipeline" },
+      { label: "Pipelines", value: countStat(pipelines.length), footer: `${pipelines.reduce((s, p) => s + p.stages.length, 0)} stages in total` },
+      { label: "Open deals", value: countStat(open.length), footer: "Across every pipeline" },
       { label: "Weighted forecast", value: weighted.value, footer: weighted.footer || "Value × stage probability" },
       { label: "Win rate", value: winRate == null ? "—" : `${winRate}%`, footer: `${won} won · ${lost} lost` },
     ];
-  }, [pipelines, deals]);
+  }, [pipelines, deals, countStat, moneySummary]);
 
   const handleCreate = async ({ name, stages }) => {
     const pipeline = { id: crypto.randomUUID(), name, stages, isDefault: pipelines.length === 0, createdBy: userId };
@@ -655,7 +662,10 @@ export function PipelinesScreen() {
     const remaining = pipelines.filter((p) => p.id !== pipeline.id);
     setPipelines(remaining);
     setDeleteTarget(null);
-    if (recordId === pipeline.id) closeRecord();
+    if (recordId === pipeline.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success(`Deleted "${pipeline.name}".`);
     const nextDefault = pipeline.isDefault ? remaining.find((p) => p.id === moveTo) || remaining[0] : null;
     if (nextDefault) {
@@ -666,7 +676,7 @@ export function PipelinesScreen() {
 
   const deleteDialog = deleteTarget ? (
     <DeletePipelineDialog
-      key={deleteTarget.id}
+      key={`delete-${deleteTarget.id}`}
       target={deleteTarget}
       pipelines={pipelines}
       dealCount={deals.filter((d) => d.pipelineId === deleteTarget.id).length}
@@ -721,7 +731,7 @@ export function PipelinesScreen() {
         </span>
       ),
     },
-    { key: "open", header: "Open deals", align: "right", className: "tabular-nums text-foreground", render: (p) => p.openCount.toLocaleString("en-US") },
+    { key: "open", header: "Open deals", align: "right", className: "tabular-nums text-foreground", render: (p) => count(p.openCount) },
     { key: "value", header: "Open value", align: "right", className: "whitespace-nowrap tabular-nums text-foreground", render: (p) => p.openValue },
     { key: "weighted", header: "Weighted", align: "right", className: "whitespace-nowrap tabular-nums text-muted-foreground", render: (p) => p.weighted },
     { key: "win", header: "Win rate", align: "right", className: "tabular-nums text-muted-foreground", render: (p) => (p.winRate == null ? "—" : `${p.winRate}%`) },

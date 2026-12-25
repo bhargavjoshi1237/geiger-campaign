@@ -16,6 +16,7 @@ import {
 } from "@geiger/ui";
 import { apiGet } from "@/lib/api/client";
 import { OUTLINE_BUTTON } from "./constants";
+import { shown } from "@/lib/settings/current_locale";
 
 // Small pieces every acquisition / content screen shares: deployment status, copy-able snippets,
 // configuration notices and the delete confirmation.
@@ -121,7 +122,7 @@ export function DistributionRow({ label, count, total, highlight = false }) {
         <div className={cn("h-full rounded-full", highlight ? "bg-primary" : "bg-foreground/40")} style={{ width: `${pct}%` }} />
       </div>
       <span className="text-right tabular-nums text-text-secondary">
-        {count.toLocaleString("en-US")} · {pct}%
+        {shown().number(count)} · {pct}%
       </span>
     </div>
   );

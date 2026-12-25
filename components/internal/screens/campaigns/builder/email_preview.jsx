@@ -61,8 +61,8 @@ export function EmailThumbnail({ html, height = 176, className }) {
           sandbox=""
           srcDoc={html}
           loading="lazy"
-          style={{ width: 640, height: height / scale, transform: `scale(${scale})`, transformOrigin: "top left" }}
-          className="absolute left-1/2 top-0 -ml-[108.8px] border-0"
+          style={{ width: `${100 / scale}%`, height: height / scale, transform: `scale(${scale})`, transformOrigin: "top left" }}
+          className="absolute left-0 top-0 max-w-none border-0"
         />
       ) : null}
     </div>

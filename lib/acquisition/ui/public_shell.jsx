@@ -35,18 +35,32 @@ function Logo({ brand }) {
   );
 }
 
-export function PublicShell({ brand = {}, width = "narrow", children }) {
+// `frame`: "page" fills the window, "preview" fills its parent (an editor's phone preview), "embed" is only
+// the content, as tall as it needs to be, for an iframe on the customer's own site.
+export function PublicShell({ brand = {}, width = "narrow", frame = "page", children }) {
   const fonts = googleFontsHref(brand);
   const socials = SOCIAL_KEYS.filter((s) => /^https?:\/\//i.test(brand.socialLinks?.[s.key] || ""));
   const max = width === "wide" ? "max-w-3xl" : "max-w-xl";
+  if (frame === "embed") {
+    return (
+      <div className="bg-background text-foreground" style={brandCssVars(brand)}>
+        {fonts ? <link rel="stylesheet" href={fonts} precedence="default" /> : null}
+        <main id="main" className={`mx-auto w-full ${max} p-4`}>
+          {children}
+        </main>
+      </div>
+    );
+  }
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground" style={brandCssVars(brand)}>
+    <div className={`flex flex-col bg-background text-foreground ${frame === "preview" ? "min-h-full" : "min-h-screen"}`} style={brandCssVars(brand)}>
       {fonts ? <link rel="stylesheet" href={fonts} precedence="default" /> : null}
-      <header className="border-b border-border">
-        <div className={`mx-auto flex h-14 w-full ${max} items-center px-4`}>
-          <Logo brand={brand} />
-        </div>
-      </header>
+      {brand.logoUrl || brand.logoDarkUrl || brand.displayName ? (
+        <header className="border-b border-border">
+          <div className={`mx-auto flex h-14 w-full ${max} items-center px-4`}>
+            <Logo brand={brand} />
+          </div>
+        </header>
+      ) : null}
       <main id="main" className={`mx-auto w-full ${max} flex-1 px-4 py-10 sm:py-14`}>
         {children}
       </main>

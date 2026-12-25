@@ -57,6 +57,7 @@ import {
   formatNumber,
   formatRelative,
 } from "./constants";
+import { shown } from "@/lib/settings/current_locale";
 
 const VIEWS = [
   { value: "queue", label: "Queue" },
@@ -293,10 +294,10 @@ export function PublishingScreen() {
     const monthAgo = now - 30 * 86_400_000;
     const targets = posts.flatMap((p) => p.targets);
     return [
-      { label: "Scheduled", value: posts.filter((p) => p.status === "scheduled").length.toLocaleString("en-US") },
-      { label: "Published · 30 days", value: posts.filter((p) => p.status === "published" && new Date(p.publishedAt).getTime() >= monthAgo).length.toLocaleString("en-US") },
-      { label: "In review", value: posts.filter((p) => p.status === "in_review").length.toLocaleString("en-US") },
-      { label: "Failed accounts", value: targets.filter((t) => t.status === "failed").length.toLocaleString("en-US") },
+      { label: "Scheduled", value: shown().number(posts.filter((p) => p.status === "scheduled").length) },
+      { label: "Published · 30 days", value: shown().number(posts.filter((p) => p.status === "published" && new Date(p.publishedAt).getTime() >= monthAgo).length) },
+      { label: "In review", value: shown().number(posts.filter((p) => p.status === "in_review").length) },
+      { label: "Failed accounts", value: shown().number(targets.filter((t) => t.status === "failed").length) },
     ];
   }, [posts, now]);
 
@@ -328,6 +329,7 @@ export function PublishingScreen() {
     const failed = results.filter((r) => r.status === "failed");
     if (failed.length) toast.error(`${failed.length} account${failed.length === 1 ? "" : "s"} failed: ${failed[0].error}`);
     else if (results.some((r) => r.status === "publishing")) toast.success("Publishing — Instagram is still processing the media.");
+    else if (!targetIds && res.data?.status === "publishing") toast.success("Publishing. The remaining accounts follow within a few minutes.");
     else toast.success(targetIds ? "Retried — published." : "Published.");
   };
 

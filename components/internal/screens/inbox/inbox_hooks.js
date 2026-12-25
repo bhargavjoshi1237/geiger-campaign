@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { listContacts } from "@/lib/supabase/contacts";
+import { listContactsByIds } from "@/lib/supabase/contacts";
 import { listConnections } from "@/lib/supabase/channel_connections";
 import { listDeliveries } from "@/lib/supabase/deliveries";
 import { listMembers } from "@/lib/supabase/rbac";
@@ -76,6 +76,7 @@ export function useInboxData({ projectId, channels = null, kind = null, poll = t
   const [me, setMe] = useState(null);
   const [messageIndex, setMessageIndex] = useState(() => new Map());
   const cursor = useRef("");
+  const asked = useRef(new Set());
   const scope = JSON.stringify({ channels, kind });
 
   const fetchConversations = useCallback(async () => {
@@ -84,24 +85,38 @@ export function useInboxData({ projectId, channels = null, kind = null, poll = t
     return listConversations(projectId, { channel: ch || undefined, kind: k === "comment" ? "comment" : undefined, limit: 1000 });
   }, [projectId, scope]);
 
+  // The people behind these conversations, each fetched once: new visitors appear without a reload.
+  const loadContacts = useCallback(
+    async (rows) => {
+      const ids = [...new Set((rows || []).map((c) => c.contactId))].filter((id) => id && !asked.current.has(id));
+      if (!ids.length) return;
+      ids.forEach((id) => asked.current.add(id));
+      const people = await listContactsByIds(projectId, ids);
+      if (people) setContacts((prev) => [...prev, ...people]);
+      else ids.forEach((id) => asked.current.delete(id));
+    },
+    [projectId],
+  );
+
   useEffect(() => {
     if (!projectId) return undefined;
     let alive = true;
     Promise.all([
-      fetchConversations(),
+      fetchConversations().then(async (rows) => {
+        await loadContacts(rows);
+        return rows;
+      }),
       listRecentMessages(projectId, { limit: 3000 }),
-      listContacts(projectId, { limit: 2000 }),
       listMembers(projectId),
       listSavedReplies(projectId),
       listConnections(projectId),
       getUser(),
-    ]).then(([rows, recent, contactRows, memberRows, replies, conns, user]) => {
+    ]).then(([rows, recent, memberRows, replies, conns, user]) => {
       if (!alive) return;
       setConversations(rows ?? []);
       setFailed(rows === null);
       setMessageIndex(indexMessages(recent ?? []));
       cursor.current = latest(recent ?? []);
-      setContacts(contactRows ?? []);
       setMembers(memberRows ?? []);
       setSavedReplies(replies ?? []);
       setConnections(conns ?? []);
@@ -111,7 +126,7 @@ export function useInboxData({ projectId, channels = null, kind = null, poll = t
     return () => {
       alive = false;
     };
-  }, [projectId, fetchConversations]);
+  }, [projectId, fetchConversations, loadContacts]);
 
   const refresh = useCallback(async () => {
     if (!projectId) return;
@@ -121,6 +136,7 @@ export function useInboxData({ projectId, channels = null, kind = null, poll = t
     ]);
     if (rows) {
       setConversations(rows);
+      loadContacts(rows);
       // Snoozes that ran out reopen; the write is idempotent so concurrent tabs agree.
       const nowIso = new Date().toISOString();
       for (const c of rows) {
@@ -133,7 +149,7 @@ export function useInboxData({ projectId, channels = null, kind = null, poll = t
       setMessageIndex((prev) => indexMessages(recent, prev));
       cursor.current = latest(recent) || cursor.current;
     }
-  }, [projectId, fetchConversations]);
+  }, [projectId, fetchConversations, loadContacts]);
 
   useVisiblePoll(refresh, POLL_MS, poll && !loading);
 

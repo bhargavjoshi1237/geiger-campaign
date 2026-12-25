@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Cell, Pie, PieChart } from "recharts";
 import { ChevronDown, DollarSign } from "lucide-react";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
+import { statValue } from "@/components/internal/shared/stat_value";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useProject } from "@/context/project-context";
 import {
@@ -33,12 +34,26 @@ import {
   bySource,
   creditsBy,
   normalizeAttribution,
+  otherRevenue,
 } from "@/lib/reporting/attribution";
-import { formatCurrency, formatNumber, formatPercent } from "@/lib/reporting/format";
 import { channelLabel, prepareSources } from "@/lib/reporting/query";
 import { DEFAULT_RANGE, buildBuckets, bucketKey, inWindow, loadSince, resolveRange } from "@/lib/reporting/ranges";
 import { exportCsv } from "./report_export";
-import { ExportButton, RangeSelect, ReportFailed, ReportLoading, SERIES, ShareBar, TOOLTIP_CLASS, TrendChart, TruncatedNote, deltaStat } from "./report_ui";
+import {
+  ExportButton,
+  OtherCurrenciesNote,
+  RangeSelect,
+  ReportFailed,
+  ReportLoading,
+  SERIES,
+  ShareBar,
+  TOOLTIP_CLASS,
+  TrendChart,
+  TruncatedNote,
+  deltaStat,
+  tooltipFormatter,
+} from "./report_ui";
+import { useReportFormat } from "./use_report_format";
 import { useReportSources } from "./use_report_sources";
 
 const STORAGE_KEY = "geiger-campaign:attribution";
@@ -62,6 +77,7 @@ function writeSettings(projectId, cfg) {
 }
 
 function EventPicker({ options, value, includeRevenue, onChange, onIncludeRevenue }) {
+  const { number } = useReportFormat();
   const selected = new Set(value);
   const toggle = (name) => onChange(selected.has(name) ? value.filter((n) => n !== name) : [...value, name]);
   return (
@@ -80,7 +96,7 @@ function EventPicker({ options, value, includeRevenue, onChange, onIncludeRevenu
             <label key={o.name} className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-sm hover:bg-surface-hover">
               <Checkbox checked={selected.has(o.name)} onCheckedChange={() => toggle(o.name)} />
               <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{o.name}</span>
-              {o.count ? <span className="text-xs tabular-nums text-text-tertiary">{formatNumber(o.count)}</span> : null}
+              {o.count ? <span className="text-xs tabular-nums text-text-tertiary">{number(o.count)}</span> : null}
             </label>
           ))}
         </div>
@@ -98,7 +114,9 @@ function EventPicker({ options, value, includeRevenue, onChange, onIncludeRevenu
 
 export function AttributionScreen() {
   const { projectId } = useProject();
+  const fmt = useReportFormat();
   const [range, setRange] = useState(DEFAULT_RANGE);
+  const [wantedCurrency, setWantedCurrency] = useState(null);
   const [settings, setSettings] = useState(null);
   const [eventOptions, setEventOptions] = useState([]);
   const stored = useMemo(() => (projectId && typeof window !== "undefined" ? readSettings(projectId) : null), [projectId]);
@@ -134,8 +152,8 @@ export function AttributionScreen() {
 
   const model = useMemo(() => {
     if (!sources || !loadedAt) return null;
-    const p = prepareSources(sources, { attribution: cfg });
-    const r = resolveRange(range, loadedAt);
+    const p = prepareSources(sources, { attribution: cfg, currency: wantedCurrency });
+    const r = resolveRange(range, loadedAt, p.general);
     const rows = p.attributedRows.filter((x) => inWindow(x.at, r.start, r.end));
     const prevRows = p.attributedRows.filter((x) => inWindow(x.at, r.prevStart, r.prevEnd));
     const t = attributionTotals(rows);
@@ -176,7 +194,7 @@ export function AttributionScreen() {
     const idx = new Map(buckets.map((b, i) => [b.key, i]));
     const series = buckets.map((b) => ({ label: b.label, total: 0, attributed: 0 }));
     for (const x of rows) {
-      const i = idx.get(bucketKey(x.at, r.bucket));
+      const i = idx.get(bucketKey(x.at, r.bucket, r.timezone));
       if (i == null) continue;
       series[i].total += x.revenue;
       series[i].attributed += x.revenue * x.credits.reduce((s, c) => s + c.weight, 0);
@@ -184,14 +202,15 @@ export function AttributionScreen() {
 
     return {
       currency,
-      mixed: p.currency.mixed ? p.currency.currencies : null,
+      currencies: p.currency.currencies,
+      others: otherRevenue(rows),
       totals: t,
       share,
       stats: [
-        deltaStat({ label: "Attributed revenue", value: t.attributedRevenue, previous: tp.attributedRevenue, format: "currency", currency, range }),
-        deltaStat({ label: "Share of revenue attributed", value: share, previous: sharePrev, format: "percent", rate: true, range }),
-        deltaStat({ label: "Conversion rate", value: delivered ? t.attributedConversions / delivered : null, previous: deliveredPrev ? tp.attributedConversions / deliveredPrev : null, format: "percent", rate: true, range }),
-        deltaStat({ label: "Revenue per recipient", value: delivered ? t.attributedRevenue / delivered : null, previous: deliveredPrev ? tp.attributedRevenue / deliveredPrev : null, format: "currency", currency, range, display: delivered ? formatCurrency(t.attributedRevenue / delivered, currency, { cents: true }) : "—" }),
+        deltaStat({ fmt, label: "Attributed revenue", value: t.attributedRevenue, previous: tp.attributedRevenue, format: "currency", currency, range }),
+        deltaStat({ fmt, label: "Share of revenue attributed", value: share, previous: sharePrev, format: "percent", rate: true, range }),
+        deltaStat({ fmt, label: "Conversion rate", value: delivered ? t.attributedConversions / delivered : null, previous: deliveredPrev ? tp.attributedConversions / deliveredPrev : null, format: "percent", rate: true, range }),
+        deltaStat({ fmt, label: "Revenue per recipient", value: delivered ? t.attributedRevenue / delivered : null, previous: deliveredPrev ? tp.attributedRevenue / deliveredPrev : null, format: "currency", rate: true, currency, range, display: delivered ? statValue(fmt.money(t.attributedRevenue / delivered, currency, { cents: true })) : "—" }),
       ],
       campaigns,
       channels,
@@ -199,7 +218,7 @@ export function AttributionScreen() {
       sources: bySource(rows),
       series,
     };
-  }, [sources, loadedAt, range, cfg]);
+  }, [sources, loadedAt, range, cfg, fmt, wantedCurrency]);
 
   const pieConfig = useMemo(() => Object.fromEntries((model?.pie || []).map((p) => [p.name, { label: p.name }])), [model]);
 
@@ -236,24 +255,24 @@ export function AttributionScreen() {
         </div>
       ),
     },
-    { key: "recipients", header: "Delivered", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => formatNumber(c.recipients) },
-    { key: "conversions", header: "Conversions", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => (Math.round(c.conversions * 10) / 10).toLocaleString("en-US") },
-    { key: "conversionRate", header: "Conv. rate", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => formatPercent(c.conversionRate) },
-    { key: "revenue", header: "Attributed revenue", align: "right", className: "tabular-nums font-medium text-foreground", render: (c) => formatCurrency(c.revenue, model.currency) },
-    { key: "rpr", header: "Per recipient", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => (c.revenuePerRecipient == null ? "—" : formatCurrency(c.revenuePerRecipient, model.currency, { cents: true })) },
+    { key: "recipients", header: "Delivered", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => fmt.number(c.recipients) },
+    { key: "conversions", header: "Conversions", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => fmt.decimal(c.conversions) },
+    { key: "conversionRate", header: "Conv. rate", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => fmt.percent(c.conversionRate) },
+    { key: "revenue", header: "Attributed revenue", align: "right", className: "tabular-nums font-medium text-foreground", render: (c) => fmt.money(c.revenue, model.currency) },
+    { key: "rpr", header: "Per recipient", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => (c.revenuePerRecipient == null ? "—" : fmt.money(c.revenuePerRecipient, model.currency, { cents: true })) },
   ];
 
   const sourceColumns = [
     { key: "source", header: "Source", className: "font-medium text-foreground" },
-    { key: "conversions", header: "Conversions", align: "right", className: "tabular-nums text-muted-foreground", render: (s) => formatNumber(s.conversions) },
-    { key: "revenue", header: "Revenue", align: "right", className: "tabular-nums text-foreground", render: (s) => formatCurrency(s.revenue, model.currency) },
+    { key: "conversions", header: "Conversions", align: "right", className: "tabular-nums text-muted-foreground", render: (s) => fmt.number(s.conversions) },
+    { key: "revenue", header: "Revenue", align: "right", className: "tabular-nums text-foreground", render: (s) => fmt.money(s.revenue, model.currency) },
     {
       key: "attributed",
       header: "Credited to messages",
       render: (s) => (
         <div className="flex items-center gap-2">
           <ShareBar value={s.revenue ? s.attributedRevenue / s.revenue : s.conversions ? s.attributedConversions / s.conversions : 0} />
-          <span className="text-xs tabular-nums text-muted-foreground">{formatPercent(s.revenue ? s.attributedRevenue / s.revenue : s.conversions ? s.attributedConversions / s.conversions : null, 0)}</span>
+          <span className="text-xs tabular-nums text-muted-foreground">{fmt.percent(s.revenue ? s.attributedRevenue / s.revenue : s.conversions ? s.attributedConversions / s.conversions : null, 0)}</span>
         </div>
       ),
     },
@@ -282,6 +301,9 @@ export function AttributionScreen() {
             onIncludeRevenue={(v) => update({ includeRevenueEvents: v })}
           />
           <RangeSelect value={range} onChange={setRange} />
+          {model?.currencies.length > 1 ? (
+            <FilterDropdown value={model.currency} onValueChange={setWantedCurrency} options={model.currencies.map((c) => ({ value: c, label: `Revenue in ${c}` }))} height="h-9" />
+          ) : null}
         </div>
       </Toolbar>
 
@@ -297,11 +319,7 @@ export function AttributionScreen() {
         <>
           <StatsBar stats={model.stats} columns={4} />
           <TruncatedNote show={truncated} />
-          {model.mixed ? (
-            <p className="text-xs text-amber-600 dark:text-amber-400">
-              Revenue is recorded in {model.mixed.join(", ")}. Amounts are summed as recorded, without currency conversion.
-            </p>
-          ) : null}
+          <OtherCurrenciesNote others={model.others} />
 
           {model.totals.conversions === 0 ? (
             <div className="rounded-xl border border-border bg-surface-subtle">
@@ -316,11 +334,14 @@ export function AttributionScreen() {
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-[360px_1fr]">
                 <SectionCard
                   title="Revenue by channel"
-                  description={`${formatCurrency(model.totals.attributedRevenue, model.currency)} of ${formatCurrency(model.totals.revenue, model.currency)} credited to messages.`}
+                  description={`${fmt.money(model.totals.attributedRevenue, model.currency)} of ${fmt.money(model.totals.revenue, model.currency)} credited to messages.`}
                 >
                   <ChartContainer config={pieConfig} className="mx-auto aspect-square max-h-[220px]">
                     <PieChart>
-                      <ChartTooltip cursor={false} content={<ChartTooltipContent hideLabel nameKey="name" className={TOOLTIP_CLASS} />} />
+                      <ChartTooltip
+                        cursor={false}
+                        content={<ChartTooltipContent hideLabel nameKey="name" className={TOOLTIP_CLASS} formatter={tooltipFormatter(fmt, "currency", model.currency, pieConfig)} />}
+                      />
                       <Pie data={model.pie} dataKey="value" nameKey="name" innerRadius={58} strokeWidth={2} stroke="var(--surface-subtle)">
                         {model.pie.map((p) => <Cell key={p.name} fill={p.fill} />)}
                       </Pie>
@@ -334,7 +355,7 @@ export function AttributionScreen() {
                           {p.name}
                         </span>
                         <span className="tabular-nums font-medium text-foreground">
-                          {formatCurrency(p.value, model.currency)} · {formatPercent(model.totals.revenue ? p.value / model.totals.revenue : 0, 0)}
+                          {fmt.money(p.value, model.currency)} · {fmt.percent(model.totals.revenue ? p.value / model.totals.revenue : 0, 0)}
                         </span>
                       </div>
                     ))}

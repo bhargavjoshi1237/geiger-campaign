@@ -5,10 +5,10 @@ import { toast } from "sonner";
 import {
   AtSign,
   BarChart3,
+  Camera,
   ExternalLink,
   FileText,
   Handshake,
-  Instagram,
   Link2,
   Loader2,
   NotebookPen,
@@ -24,8 +24,10 @@ import {
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { apiPost } from "@/lib/api/client";
 import { getUser } from "@/lib/supabase/user";
@@ -42,6 +44,7 @@ import { listCollaborations } from "@/lib/supabase/collaborations";
 import { listAffiliateLinks } from "@/lib/supabase/affiliate_links";
 import { listOutreach, listOutreachRecipients } from "@/lib/supabase/creator_outreach";
 import { followerTier, manualAudience, normalizeHandle, engagementRate } from "@/lib/creators/metrics";
+import { profileIssue } from "@/lib/creators/profile_issue";
 import {
   Badge,
   Button,
@@ -88,7 +91,9 @@ import {
   formatMoney,
   formatNumber,
   formatPercent,
+  linkAmounts,
 } from "./constants";
+import { statValue } from "@/components/internal/shared/stat_value";
 import {
   CreatorAvatar,
   CreatorCell,
@@ -100,6 +105,7 @@ import {
   ValueRow,
   useCanManageCreators,
 } from "./creators_kit";
+import { shown } from "@/lib/settings/current_locale";
 
 const TIER_FILTER_OPTIONS = [{ value: "all", label: "Any audience size" }, ...FOLLOWER_TIERS.map((t) => ({ value: t.value, label: t.label }))];
 
@@ -208,6 +214,11 @@ function AddCreatorDialog({ open, onOpenChange, projectId, igConnection, creator
       toast.error("Give the creator a name first.");
       return;
     }
+    const issue = profileIssue({ email: manual.email, handles: manual });
+    if (issue) {
+      toast.error(issue);
+      return;
+    }
     const ig = normalizeHandle(manual.instagram);
     if (ig && existingByHandle(ig)) {
       toast.error(`@${ig} is already in your creator database.`);
@@ -230,7 +241,7 @@ function AddCreatorDialog({ open, onOpenChange, projectId, igConnection, creator
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Add creator</DialogTitle>
-          <DialogDescription>Pull public metrics from an Instagram Business or Creator account, or enter the creator by hand.</DialogDescription>
+          <DialogDescription>Enter the creator by hand, or look up one Instagram username to fill in the public numbers.</DialogDescription>
         </DialogHeader>
 
         <SegmentedTabs
@@ -238,19 +249,27 @@ function AddCreatorDialog({ open, onOpenChange, projectId, igConnection, creator
           value={mode}
           onChange={setMode}
           tabs={[
-            { value: "handle", label: "Instagram handle", icon: Instagram },
-            { value: "manual", label: "Manual entry", icon: Pencil },
+            { value: "manual", label: "By hand", icon: Pencil },
+            { value: "handle", label: "Look up on Instagram", icon: Camera },
           ]}
         />
 
         {mode === "handle" ? (
           <div className="grid gap-4">
             {!igConnection ? (
-              <Notice icon={Instagram} title="Instagram isn't connected">
-                Public metrics come from Instagram&apos;s business discovery API through your own professional account. Connect one in Channels → Instagram, or use manual entry.
+              <Notice
+                icon={Camera}
+                title="No Instagram account is connected"
+                action={
+                  <Button variant="outline" className={OUTLINE_BUTTON} onClick={() => setMode("manual")}>
+                    Add by hand
+                  </Button>
+                }
+              >
+                Looking up a profile works only after you connect your own Instagram Business or Creator account to this workspace. Any creator can be added by hand.
               </Notice>
             ) : null}
-            <Field label="Instagram username" htmlFor="cd-handle" hint={igConnection ? `Looked up through ${igConnection.handle ? `@${igConnection.handle}` : "your connected account"}.` : undefined}>
+            <Field label="Instagram username" htmlFor="cd-handle" hint={igConnection ? `Uses ${igConnection.handle ? `@${igConnection.handle.replace(/^@+/, "")}` : "your connected account"}. Only Business and Creator accounts can be looked up.` : undefined}>
               <div className="flex gap-2">
                 <Input
                   id="cd-handle"
@@ -269,7 +288,7 @@ function AddCreatorDialog({ open, onOpenChange, projectId, igConnection, creator
             {lookupError ? (
               <Notice
                 icon={AtSign}
-                title={lookupError.code === "not_connected" ? "Instagram isn't connected" : "Couldn't load this profile"}
+                title={lookupError.code === "not_connected" ? "No Instagram account is connected" : "Couldn't load this profile"}
                 action={
                   <Button
                     variant="outline"
@@ -279,7 +298,7 @@ function AddCreatorDialog({ open, onOpenChange, projectId, igConnection, creator
                       setMode("manual");
                     }}
                   >
-                    Enter manually
+                    Add by hand
                   </Button>
                 }
               >
@@ -463,7 +482,7 @@ function CreatorActivity({ projectId, creator }) {
               >
                 <span className="truncate font-mono text-sm text-foreground">{l.code}</span>
                 <span className="flex shrink-0 items-center gap-3 text-sm tabular-nums text-text-secondary">
-                  {formatNumber(l.conversions)} orders · {formatMoney(l.revenue, l.currency)}
+                  {formatNumber(l.conversions)} orders · {linkAmounts([l], "revenue")}
                   <StatusPill status={l.status} map={LINK_STATUS_MAP} />
                 </span>
               </button>
@@ -499,12 +518,18 @@ function CreatorEditor({ record, projectId, canManage, igConnected, refreshing, 
   const setHandle = (network) => (e) => setDraft((d) => ({ ...d, handles: { ...d.handles, [network]: e.target.value } }));
   const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record));
   const a = record.audience;
+  const manualDirty = JSON.stringify(manual) !== JSON.stringify(toManual(a));
 
-  const save = () => {
+  const save = async () => {
+    const issue = profileIssue(draft);
+    if (issue) {
+      toast.error(issue);
+      return false;
+    }
     const handles = Object.fromEntries(
       Object.entries(draft.handles).map(([k, v]) => [k, k === "website" ? v.trim() : normalizeHandle(v) || ""]),
     );
-    onSave(record.id, {
+    const saved = await onSave(record.id, {
       name: draft.name.trim() || "Unnamed creator",
       email: draft.email,
       status: draft.status,
@@ -514,25 +539,40 @@ function CreatorEditor({ record, projectId, canManage, igConnected, refreshing, 
       rateCard: { currency: draft.rateCard.currency, items: draft.rateCard.items.filter((i) => i.deliverable).map((i) => ({ ...i, price: Number(i.price) || 0 })) },
       notes: draft.notes,
     });
+    if (saved) setDraft(toDraft(saved));
+    return Boolean(saved);
   };
 
-  const saveManual = () => {
-    onSave(record.id, { audience: { ...a, ...manualAudience({ network: a.network || "instagram", ...manual }), recentPosts: [] } });
+  const saveManual = async () => {
+    const saved = await onSave(record.id, { audience: { ...a, ...manualAudience({ network: a.network || "instagram", ...manual }), recentPosts: [] } });
+    if (saved) setManual(toManual(saved.audience));
+    return Boolean(saved);
   };
+
+  // The typed numbers would otherwise be saved over the ones just read.
+  const refresh = async () => {
+    const fresh = await onRefresh(record);
+    if (fresh) setManual(toManual(fresh.audience));
+  };
+
+  const unsaved = useUnsavedChanges(canManage && (dirty || manualDirty), {
+    onSave: async () => (!dirty || (await save())) && (!manualDirty || (await saveManual())),
+  });
 
   const setRate = (i, patch) =>
     setDraft((d) => ({ ...d, rateCard: { ...d.rateCard, items: d.rateCard.items.map((item, idx) => (idx === i ? { ...item, ...patch } : item)) } }));
 
   const audienceStats = [
     { label: "Followers", value: a.followers != null ? formatNumber(a.followers) : "—", hint: followerTier(a.followers) ? FOLLOWER_TIERS.find((t) => t.value === followerTier(a.followers))?.label : "Unknown" },
-    { label: "Engagement rate", value: a.engagementRate != null ? `${a.engagementRate.toFixed(2)}%` : "—", hint: "Avg. interactions ÷ followers" },
+    { label: "Engagement rate", value: a.engagementRate != null ? statValue(shown().percent(a.engagementRate, 2)) : "—", hint: "Avg. interactions ÷ followers" },
     { label: "Avg. likes", value: a.avgLikes != null ? formatNumber(Math.round(a.avgLikes)) : "—", hint: a.postsSampled ? `Last ${a.postsSampled} posts` : "Per post" },
     { label: "Avg. comments", value: a.avgComments != null ? formatNumber(Math.round(a.avgComments)) : "—", hint: a.postsSampled ? `Last ${a.postsSampled} posts` : "Per post" },
   ];
 
   return (
     <EditorShell
-      back={{ label: "Back", onClick: onBack }}
+      back={{ label: "Back", onClick: () => unsaved.guard(onBack) }}
+      after={unsaved.dialog}
       title={
         <InlineTitleInput
           value={draft.name}
@@ -616,8 +656,8 @@ function CreatorEditor({ record, projectId, canManage, igConnected, refreshing, 
           {active === "audience" ? (
             <div className="space-y-6">
               {record.handles?.instagram && !igConnected ? (
-                <Notice icon={Instagram} title="Instagram isn't connected">
-                  Connect an Instagram professional account in Channels → Instagram to refresh these numbers from the public profile. Until then they stay as entered.
+                <Notice icon={Camera} title="No Instagram account is connected">
+                  Refreshing these numbers needs your own Instagram Business or Creator account connected to this workspace. Until then they stay as entered, and you can edit them below.
                 </Notice>
               ) : null}
               <StatGrid stats={audienceStats} columns={4} />
@@ -627,7 +667,7 @@ function CreatorEditor({ record, projectId, canManage, igConnected, refreshing, 
                 description={sourceLabel(a)}
                 action={
                   canManage && record.handles?.instagram ? (
-                    <Button variant="outline" className={OUTLINE_BUTTON} disabled={!igConnected || refreshing} onClick={() => onRefresh(record)}>
+                    <Button variant="outline" className={OUTLINE_BUTTON} disabled={!igConnected || refreshing} onClick={refresh}>
                       {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Refresh from Instagram
                     </Button>
                   ) : null
@@ -650,7 +690,7 @@ function CreatorEditor({ record, projectId, canManage, igConnected, refreshing, 
                 </div>
                 {canManage ? (
                   <div className="mt-4 flex justify-end">
-                    <Button variant="outline" className={OUTLINE_BUTTON} onClick={saveManual} disabled={JSON.stringify(manual) === JSON.stringify(toManual(a))}>
+                    <Button variant="outline" className={OUTLINE_BUTTON} onClick={saveManual} disabled={!manualDirty}>
                       Save manual metrics
                     </Button>
                   </div>
@@ -831,9 +871,9 @@ export function CreatorDiscoveryScreen() {
     const live = creators.filter((c) => c.audience.source === "business_discovery").length;
     return [
       { label: "Creators", value: formatNumber(creators.length), footer: `${creators.filter((c) => c.status === "active").length} active` },
-      { label: "Combined reach", value: formatCompact(reach), footer: "Followers across profiles" },
-      { label: "Avg. engagement", value: avg == null ? "—" : `${avg.toFixed(2)}%`, footer: `${withRate.length} with metrics` },
-      { label: "Live metrics", value: formatNumber(live), footer: "From Instagram business discovery" },
+      { label: "Combined reach", value: statValue(formatCompact(reach)), footer: "Followers across profiles" },
+      { label: "Avg. engagement", value: avg == null ? "—" : statValue(shown().percent(avg, 2)), footer: `${withRate.length} with metrics` },
+      { label: "Live metrics", value: formatNumber(live), footer: "Read from Instagram" },
     ];
   }, [creators]);
 
@@ -865,6 +905,7 @@ export function CreatorDiscoveryScreen() {
       toast.success(`Added ${saved.name}.`);
     } else {
       setCreators((prev) => prev.filter((c) => c.id !== id));
+      forgetUnsaved();
       closeRecord();
       toast.error("Couldn't add the creator. A creator with this Instagram handle may already exist.");
     }
@@ -880,6 +921,7 @@ export function CreatorDiscoveryScreen() {
       toast.error("Couldn't save the creator.");
       reload();
     }
+    return saved;
   };
 
   const handleRefresh = async (creator) => {
@@ -890,15 +932,19 @@ export function CreatorDiscoveryScreen() {
       const fresh = normalizeCreator(res.data.creator);
       setCreators((prev) => prev.map((c) => (c.id === creator.id ? fresh : c)));
       toast.success(`Metrics refreshed for ${fresh.name}.`);
-    } else {
-      toast.error(res.error || "Couldn't refresh metrics.");
+      return fresh;
     }
+    toast.error(res.error || "Couldn't refresh metrics.");
+    return null;
   };
 
   const handleDelete = async (creator) => {
     setDeleteTarget(null);
     setCreators((prev) => prev.filter((c) => c.id !== creator.id));
-    if (creator.id === recordId) closeRecord();
+    if (creator.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteCreator(creator.id);
     if (ok) toast.success(`Removed ${creator.name}.`);
     else {

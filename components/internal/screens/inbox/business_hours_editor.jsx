@@ -35,17 +35,19 @@ export function businessHoursSummary(value) {
   return `${span} ${same ? `${first.start}–${first.end}` : "(varies)"} · ${hours.timezone}`;
 }
 
-export function BusinessHoursEditor({ value, onChange, idPrefix = "bh" }) {
+const SLA_HINTS = { on: "Timers only run while you're open.", off: "Off — the clock runs 24/7." };
+
+export function BusinessHoursEditor({ value, onChange, idPrefix = "bh", hints = SLA_HINTS, disabled = false }) {
   const hours = normalizeBusinessHours(value);
   const set = (patch) => onChange({ ...hours, ...patch });
   const setDay = (key, patch) => onChange({ ...hours, days: { ...hours.days, [key]: { ...hours.days[key], ...patch } } });
 
   return (
-    <div className="space-y-3">
+    <fieldset disabled={disabled} className="min-w-0 space-y-3">
       <div className="flex items-center justify-between gap-3">
         <div>
           <p className="text-sm font-medium text-foreground">Business hours</p>
-          <p className="text-xs text-text-secondary">{hours.enabled ? "Timers only run while you're open." : "Off — the clock runs 24/7."}</p>
+          <p className="text-xs text-text-secondary">{hours.enabled ? hints.on : hints.off}</p>
         </div>
         <Switch checked={hours.enabled} onCheckedChange={(enabled) => set({ enabled })} aria-label="Use business hours" />
       </div>
@@ -81,6 +83,6 @@ export function BusinessHoursEditor({ value, onChange, idPrefix = "bh" }) {
           </div>
         </>
       ) : null}
-    </div>
+    </fieldset>
   );
 }

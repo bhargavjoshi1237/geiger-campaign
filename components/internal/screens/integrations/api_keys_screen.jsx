@@ -8,13 +8,15 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { apiPost } from "@/lib/api/client";
 import { listApiKeys, normalizeApiKey, softDeleteApiKey, updateApiKey } from "@/lib/supabase/api_keys";
-import { API_SCOPES, EXPIRY_OPTIONS, KEY_KINDS, scopeLabel } from "@/lib/integrations/scopes";
+import { API_SCOPES, EXPIRY_OPTIONS, KEY_KINDS, PUBLIC_KEY_USES, scopeLabel } from "@/lib/integrations/scopes";
 import { CodeBlock } from "@/components/internal/screens/data/shared/code_block";
-import { appBaseUrl, DANGER_BUTTON, DANGER_ICON_BUTTON, formatDate, formatNumber, OUTLINE_BUTTON, relativeTime } from "@/components/internal/screens/data/shared/format";
+import { appBaseUrl, DANGER_BUTTON, DANGER_ICON_BUTTON, OUTLINE_BUTTON } from "@/components/internal/screens/data/shared/format";
+import { useDataFormat } from "@/components/internal/screens/data/shared/use_data_format";
 import { SecretDialog } from "./shared/secret_dialog";
 import {
   ActionMenu,
@@ -70,7 +72,6 @@ const KEY_NAV = [
 ];
 
 const masked = (k) => (k.kind === "public" && k.displayKey ? k.displayKey : `${k.prefix}…`);
-const expiryLabel = (k) => (k.expiresAt ? `Expires ${formatDate(k.expiresAt)}` : "No expiry");
 
 function ScopePicker({ value, onChange, disabled }) {
   const toggle = (key, on) => onChange(on ? API_SCOPES.map((s) => s.key).filter((s) => s === key || value.includes(s)) : value.filter((s) => s !== key));
@@ -134,7 +135,7 @@ function CreateKeyDialog({ open, onOpenChange, onCreate }) {
             </Field>
           ) : (
             <p className="rounded-lg border border-border bg-surface-card px-3 py-2.5 text-sm text-text-secondary">
-              Public keys can only send tracking events (<span className="font-mono">events:write</span>) to <span className="font-mono">/api/public/track</span>.
+              {PUBLIC_KEY_USES}
             </p>
           )}
           <Field label="Expiry">
@@ -178,6 +179,7 @@ curl -X POST ${base}/api/public/track \\
 }
 
 function KeyEditor({ record, canEdit, busy, onBack, onSave, onRoll, onRevoke, onRemove }) {
+  const { formatDate, relativeTime } = useDataFormat();
   const [draft, setDraft] = useState(() => toDraft(record));
   const [saving, setSaving] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
@@ -202,6 +204,7 @@ function KeyEditor({ record, canEdit, busy, onBack, onSave, onRoll, onRevoke, on
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={<InlineTitleInput value={draft.name} onChange={(e) => set("name")(e.target.value)} disabled={!editable} aria-label="Key name" placeholder="Untitled key" className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl" />}
       status={record.status}
@@ -248,7 +251,7 @@ function KeyEditor({ record, canEdit, busy, onBack, onSave, onRoll, onRevoke, on
                   </Field>
                 ) : (
                   <Field label="Scopes">
-                    <p className="text-sm text-text-secondary">Public keys can only send tracking events (<span className="font-mono">events:write</span>).</p>
+                    <p className="text-sm text-text-secondary">{PUBLIC_KEY_USES}</p>
                   </Field>
                 )}
               </div>
@@ -281,7 +284,7 @@ function KeyEditor({ record, canEdit, busy, onBack, onSave, onRoll, onRevoke, on
               <SettingsList>
                 <SettingRow title="Created" description="When this key was issued." control={<span className="text-sm font-medium text-foreground">{formatDate(record.createdAt)}</span>} />
                 <SettingRow title="Last used" description="The most recent request authenticated with it (updated at most once a minute)." control={<span className="text-sm font-medium text-foreground">{relativeTime(record.lastUsedAt)}</span>} />
-                <SettingRow title="Expiry" description="When the key stops working on its own." control={<span className="text-sm font-medium text-foreground">{expiryLabel(record)}</span>} />
+                <SettingRow title="Expiry" description="When the key stops working on its own." control={<span className="text-sm font-medium text-foreground">{record.expiresAt ? `Expires ${formatDate(record.expiresAt)}` : "No expiry"}</span>} />
                 {record.revokedAt ? <SettingRow title="Revoked" description="Requests with this key are rejected." control={<span className="text-sm font-medium text-foreground">{formatDate(record.revokedAt)}</span>} /> : null}
               </SettingsList>
             </SectionCard>
@@ -300,6 +303,7 @@ function KeyEditor({ record, canEdit, busy, onBack, onSave, onRoll, onRevoke, on
 
 export function ApiKeysScreen() {
   const { projectId } = useProject();
+  const { count: formatNumber, formatDate, relativeTime } = useDataFormat();
   const { can } = useRbac();
   const canEdit = can(MANAGE);
   const [keys, setKeys] = useState([]);
@@ -346,7 +350,7 @@ export function ApiKeysScreen() {
       { label: "Public", value: formatNumber(active.filter((k) => k.kind === "public").length) },
       { label: "Used · 7d", value: formatNumber(active.filter((k) => k.lastUsedAt && Date.parse(k.lastUsedAt) >= weekAgo).length) },
     ];
-  }, [keys, loadedAt]);
+  }, [keys, loadedAt, formatNumber]);
 
   const pager = usePagination(filtered, { resetKey: `${query}|${kindFilter}|${statusFilter}` });
   const replaceKey = (key) => setKeys((p) => p.map((k) => (k.id === key.id ? key : k)));
@@ -355,7 +359,7 @@ export function ApiKeysScreen() {
     title: key.kind === "public" ? "Your public key" : "Copy your new key",
     name: key.name,
     value,
-    note: key.kind === "public" ? "Public keys can only send tracking events, so this one stays visible in API Keys and Event Tracking." : undefined,
+    note: key.kind === "public" ? `${PUBLIC_KEY_USES} It stays visible in API Keys and Event Tracking.` : undefined,
   });
 
   const handleCreate = async (input) => {
@@ -412,7 +416,10 @@ export function ApiKeysScreen() {
 
   const handleRemove = async (key) => {
     setKeys((p) => p.filter((k) => k.id !== key.id));
-    if (key.id === recordId) closeRecord();
+    if (key.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (await softDeleteApiKey(key.id)) {
       toast.success(`Removed ${key.name}.`);
     } else {

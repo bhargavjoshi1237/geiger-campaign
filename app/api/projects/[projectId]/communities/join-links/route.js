@@ -1,4 +1,4 @@
-import { requirePermission } from "@/lib/server/auth";
+import { assertUuid, requirePermission } from "@/lib/server/auth";
 import { handle, readJson } from "@/lib/server/http";
 import { createJoinLink } from "@/lib/communities/links";
 
@@ -13,7 +13,7 @@ export async function POST(request, { params }) {
     return createJoinLink(db, {
       projectId,
       userId: user.id,
-      channelId: body?.channelId,
+      channelId: assertUuid(body?.channelId, "channel id"),
       name: body?.name,
       slug: body?.slug,
       utm: body?.utm,

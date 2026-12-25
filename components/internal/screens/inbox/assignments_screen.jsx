@@ -31,6 +31,7 @@ import { RoutingRulesPanel } from "./routing_rules_panel";
 import { SlaPoliciesPanel } from "./sla_policies_panel";
 import { SavedRepliesManager } from "./saved_replies_manager";
 import { CONVERSATION_STATUS_MAP, PRIORITY_MAP, channelMeta, conversationName } from "./constants";
+import { shown } from "@/lib/settings/current_locale";
 
 // Assignments: my queue, the unassigned queue, team workload, and the routing-rule, SLA-policy and
 // saved-reply editors that drive them.
@@ -163,10 +164,10 @@ export function AssignmentsScreen() {
   const stats = useMemo(() => {
     const since = new Date(now - WEEK).toISOString();
     return [
-      { label: "My open", value: mine.length.toLocaleString("en-US") },
-      { label: "Unassigned", value: unassigned.length.toLocaleString("en-US") },
-      { label: "SLA overdue", value: active.filter((c) => slaState(c, now).state === "overdue").length.toLocaleString("en-US") },
-      { label: "Resolved · 7d", value: conversations.filter((c) => c.status === "resolved" && (c.resolvedAt || "") >= since).length.toLocaleString("en-US") },
+      { label: "My open", value: shown().number(mine.length) },
+      { label: "Unassigned", value: shown().number(unassigned.length) },
+      { label: "SLA overdue", value: shown().number(active.filter((c) => slaState(c, now).state === "overdue").length) },
+      { label: "Resolved · 7d", value: shown().number(conversations.filter((c) => c.status === "resolved" && (c.resolvedAt || "") >= since).length) },
     ];
   }, [mine, unassigned, active, conversations, now]);
 

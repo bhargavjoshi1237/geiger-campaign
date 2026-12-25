@@ -8,6 +8,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import {
@@ -29,15 +30,14 @@ import {
   Textarea,
   Toolbar,
 } from "@geiger/ui";
-import { createActivity, listActivities, softDeleteActivity, updateActivity } from "@/lib/supabase/crm_activities";
-import { listDeliveries } from "@/lib/supabase/deliveries";
+import { countActivities, createActivity, listActivities, softDeleteActivity, updateActivity } from "@/lib/supabase/crm_activities";
+import { countDeliveries, listDeliveries } from "@/lib/supabase/deliveries";
 import { listTrackedEvents } from "@/lib/supabase/tracked_events";
 import { listDeals } from "@/lib/supabase/deals";
 import { listCompanies } from "@/lib/supabase/companies";
-import { listContacts } from "@/lib/supabase/contacts";
 import { ACTIVITY_KINDS, LOGGABLE_KINDS } from "@/lib/crm/constants";
-import { dayKey, dayLabel, formatDateTime, fromLocalInput, toLocalInput } from "@/lib/crm/format";
 import { timelineItems } from "@/lib/crm/timeline";
+import { useCrmFormat } from "./use_crm_format";
 import {
   DeleteDialog,
   FeedRow,
@@ -46,6 +46,7 @@ import {
   PRIMARY_BTN,
   RecordLink,
   RecordPicker,
+  loadCrmContacts,
   personName,
   recordLabel,
   useCrmPeople,
@@ -71,6 +72,9 @@ const ACTIVITY_NAV = [
 
 const KIND_TABS = LOGGABLE_KINDS.map((k) => ({ value: k, label: ACTIVITY_KINDS[k].label }));
 const WEEK = 7 * 24 * 60 * 60 * 1000;
+// Newest entries of each kind on the timeline.
+const NEWEST = 1000;
+const REACHED = ["sent", "delivered", "opened", "clicked", "read", "replied", "bounced", "complained", "unsubscribed"];
 
 const matchesType = (item, type) => {
   if (type === "all") return true;
@@ -78,7 +82,7 @@ const matchesType = (item, type) => {
   return item.type === type;
 };
 
-const toDraft = (a) => ({
+const toDraft = (a, toLocalInput) => ({
   kind: a.kind,
   subject: a.subject || "",
   body: a.body || "",
@@ -87,10 +91,11 @@ const toDraft = (a) => ({
 });
 
 function ActivityEditor({ activity, index, byId, me, canEdit, onBack, onSave, onDelete }) {
-  const [draft, setDraft] = useState(() => toDraft(activity));
+  const { formatDateTime, fromLocalInput, toLocalInput } = useCrmFormat();
+  const [draft, setDraft] = useState(() => toDraft(activity, toLocalInput));
   const [saving, setSaving] = useState(false);
   const set = (k) => (v) => setDraft((d) => ({ ...d, [k]: v }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(activity));
+  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(activity, toLocalInput));
 
   const save = async () => {
     setSaving(true);
@@ -104,11 +109,12 @@ function ActivityEditor({ activity, index, byId, me, canEdit, onBack, onSave, on
     };
     const ok = await onSave(activity, patch);
     setSaving(false);
-    if (ok) setDraft(toDraft({ ...activity, ...patch }));
+    if (ok) setDraft(toDraft({ ...activity, ...patch }, toLocalInput));
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Activity", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -223,8 +229,10 @@ export function ActivityScreen() {
   const [deals, setDeals] = useState([]);
   const [companies, setCompanies] = useState([]);
   const [contacts, setContacts] = useState([]);
+  const [week, setWeek] = useState({ talks: null, notes: null, sent: null, won: null });
   const [loadedFor, setLoadedFor] = useState(null);
   const [now] = useState(() => Date.now());
+  const { count, countStat, dayKey, dayLabel, formatMoney, timezone } = useCrmFormat();
 
   const [typeFilter, setTypeFilter] = useState("all");
   const [personFilter, setPersonFilter] = useState("all");
@@ -235,14 +243,22 @@ export function ActivityScreen() {
 
   useEffect(() => {
     let alive = true;
+    const since = new Date(now - WEEK).toISOString();
     Promise.all([
-      listActivities(projectId, { limit: 1000 }),
-      listDeliveries(projectId, { limit: 300 }),
-      listTrackedEvents(projectId, { limit: 300 }),
+      countActivities(projectId, { kinds: ["call", "meeting"], since }),
+      countActivities(projectId, { kinds: ["note", "email"], since }),
+      countDeliveries(projectId, { statuses: REACHED, since }),
+      countActivities(projectId, { toStatus: "won", since }),
+    ]).then(([talks, notes, sent, won]) => alive && setWeek({ talks, notes, sent, won }));
+    Promise.all([
+      listActivities(projectId, { limit: NEWEST }),
+      listDeliveries(projectId, { limit: NEWEST }),
+      listTrackedEvents(projectId, { limit: NEWEST }),
       listDeals(projectId),
       listCompanies(projectId),
-      listContacts(projectId),
-    ]).then(([activityRows, deliveryRows, eventRows, dealRows, companyRows, contactRows]) => {
+    ]).then(async ([activityRows, deliveryRows, eventRows, dealRows, companyRows]) => {
+      const linked = [...(activityRows ?? []), ...(deliveryRows ?? []), ...(eventRows ?? [])];
+      const contactRows = await loadCrmContacts(projectId, linked.flatMap((r) => [r.contactId, r.relatedType === "contact" ? r.relatedId : null]));
       if (!alive) return;
       if (activityRows === null) toast.error("Couldn't load activity.");
       setActivities(activityRows ?? []);
@@ -250,17 +266,18 @@ export function ActivityScreen() {
       setEvents(eventRows ?? []);
       setDeals(dealRows ?? []);
       setCompanies(companyRows ?? []);
-      setContacts(contactRows ?? []);
+      setContacts(contactRows);
       setLoadedFor(projectId);
     });
     return () => {
       alive = false;
     };
-  }, [projectId]);
+  }, [projectId, now]);
 
   const loading = loadedFor !== projectId;
-  const index = useRecordIndex({ deals, companies, contacts });
-  const items = useMemo(() => timelineItems({ activities, deliveries, events }), [activities, deliveries, events]);
+  const index = useRecordIndex({ projectId, deals, companies, contacts, setContacts });
+  const items = useMemo(() => timelineItems({ activities, deliveries, events }, formatMoney), [activities, deliveries, events, formatMoney]);
+  const capped = [activities, deliveries, events].some((rows) => rows.length >= NEWEST);
 
   const links = useMemo(
     () => ({
@@ -296,20 +313,16 @@ export function ActivityScreen() {
     });
   }, [items, typeFilter, personFilter, recordFilter, query, links, me]);
 
+  // Counted in the database, so they hold however long the timeline is.
   const stats = useMemo(() => {
-    const recent = (at) => at && now - new Date(at).getTime() < WEEK;
-    const week = activities.filter((a) => recent(a.occurredAt));
-    const conversations = week.filter((a) => a.kind === "call" || a.kind === "meeting").length;
-    const notes = week.filter((a) => a.kind === "note" || a.kind === "email").length;
-    const won = week.filter((a) => a.event === "status" && a.toStatus === "won").length;
-    const sent = deliveries.filter((d) => recent(d.sentAt || d.createdAt) && d.status !== "queued" && d.status !== "failed" && d.status !== "not_sent").length;
+    const value = (n) => (n == null ? "—" : countStat(n));
     return [
-      { label: "Calls & meetings", value: conversations.toLocaleString("en-US"), footer: "Logged in the last 7 days" },
-      { label: "Notes & emails", value: notes.toLocaleString("en-US"), footer: "Logged in the last 7 days" },
-      { label: "Messages sent", value: sent.toLocaleString("en-US"), footer: "All channels, last 7 days" },
-      { label: "Deals won", value: won.toLocaleString("en-US"), footer: "In the last 7 days" },
+      { label: "Calls & meetings", value: value(week.talks), footer: "Logged in the last 7 days" },
+      { label: "Notes & emails", value: value(week.notes), footer: "Logged in the last 7 days" },
+      { label: "Messages sent", value: value(week.sent), footer: "All channels, last 7 days" },
+      { label: "Deals won", value: value(week.won), footer: "In the last 7 days" },
     ];
-  }, [activities, deliveries, now]);
+  }, [week, countStat]);
 
   const pager = usePagination(filtered, { resetKey: `${typeFilter}|${personFilter}|${recordFilter?.id}|${query}` });
 
@@ -322,7 +335,7 @@ export function ActivityScreen() {
       else out.push({ key, items: [item] });
     }
     return out;
-  }, [pager.pageItems]);
+  }, [pager.pageItems, dayKey]);
 
   const personOptions = useMemo(
     () => [
@@ -357,6 +370,10 @@ export function ActivityScreen() {
       return false;
     }
     setActivities((prev) => prev.map((a) => (a.id === saved.id ? saved : a)));
+    if (now - new Date(saved.occurredAt).getTime() < WEEK) {
+      const key = saved.kind === "call" || saved.kind === "meeting" ? "talks" : "notes";
+      setWeek((w) => (w[key] == null ? w : { ...w, [key]: w[key] + 1 }));
+    }
     toast.success("Activity logged.");
     return true;
   };
@@ -378,7 +395,10 @@ export function ActivityScreen() {
   const handleDelete = async (activity) => {
     setDeleteTarget(null);
     setActivities((prev) => prev.filter((a) => a.id !== activity.id));
-    if (recordId === activity.id) closeRecord();
+    if (recordId === activity.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (!(await softDeleteActivity(activity.id))) {
       setActivities((prev) => [activity, ...prev]);
       toast.error("Couldn't delete the activity.");
@@ -403,7 +423,7 @@ export function ActivityScreen() {
     return (
       <>
         <ActivityEditor
-          key={openActivity.id}
+          key={`${openActivity.id}:${timezone}`}
           activity={openActivity}
           index={index}
           byId={byId}
@@ -488,8 +508,8 @@ export function ActivityScreen() {
       ) : (
         <div className="space-y-5">
           {groups.map((g) => (
-            <section key={g.key} aria-label={dayLabel(g.key, new Date(now))}>
-              <h2 className="mb-1 px-2 text-[11px] font-medium uppercase tracking-wider text-text-secondary">{dayLabel(g.key, new Date(now))}</h2>
+            <section key={g.key} aria-label={dayLabel(g.key, now)}>
+              <h2 className="mb-1 px-2 text-[11px] font-medium uppercase tracking-wider text-text-secondary">{dayLabel(g.key, now)}</h2>
               <ol className="rounded-xl border border-border bg-surface-subtle px-2 py-1">
                 {g.items.map((item) => {
                   const manual = item.source === "crm" && LOGGABLE_KINDS.includes(item.type);
@@ -521,6 +541,7 @@ export function ActivityScreen() {
             </section>
           ))}
           <ListPagination {...pager} itemLabel="entries" />
+          {capped ? <p className="text-xs text-text-secondary">The timeline holds the newest {count(NEWEST)} logged entries, messages and tracked events each.</p> : null}
         </div>
       )}
 

@@ -22,7 +22,6 @@ import {
   LoadingArea,
   ScreenHeader,
   SectionCard,
-  SegmentedTabs,
   Select,
   SelectContent,
   SelectItem,
@@ -35,6 +34,7 @@ import {
   Toolbar,
   cn,
 } from "@geiger/ui";
+import { shown } from "@/lib/settings/current_locale";
 
 // Send-Time Optimization: when this workspace's contacts actually open email (from campaign.deliveries),
 // how many have enough history for a per-recipient send time, and the defaults the delivery engine
@@ -65,15 +65,15 @@ const CHART_CONFIG = {
 const TOOLTIP_CLASS = "bg-surface-subtle border-border text-foreground";
 const AXIS_STROKE = "var(--muted-foreground)";
 
-const fmt = (n) => (Number(n) || 0).toLocaleString("en-US");
+const fmt = (n) => shown().number(n);
 const pct = (r) => `${Math.round((Number(r) || 0) * 100)}%`;
 const shortHour = (h) => hourLabel(h).replace(" AM", "a").replace(" PM", "p");
 
 function formatDuration(minutes) {
   if (minutes == null) return "—";
   if (minutes < 60) return `${Math.max(1, Math.round(minutes))}m`;
-  if (minutes < 48 * 60) return `${(minutes / 60).toFixed(1)}h`;
-  return `${(minutes / 1440).toFixed(1)}d`;
+  if (minutes < 48 * 60) return `${shown().number(minutes / 60, { maximumFractionDigits: 1 })}h`;
+  return `${shown().number(minutes / 1440, { maximumFractionDigits: 1 })}d`;
 }
 
 function windowLabel(w) {
@@ -424,7 +424,7 @@ export function SendTimeScreen() {
                     ? `Each contact's best hour; ${fmt(analysis.fallbackContacts)} contacts don't have enough history yet.`
                     : "How long after delivery people open."
                 }
-                action={<SegmentedTabs tabs={CHART_TABS} value={chartView} onChange={setChartView} />}
+                action={<FilterDropdown value={chartView} onValueChange={setChartView} options={CHART_TABS} height="h-9" />}
               >
                 <DistributionChart analysis={analysis} view={chartView} />
               </SectionCard>

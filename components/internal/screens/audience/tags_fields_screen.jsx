@@ -18,17 +18,19 @@ import {
   BookmarkPlus,
   Loader2,
   X,
+  CircleAlert,
 } from "lucide-react";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
 import { scanContactFacets } from "@/lib/supabase/contacts";
-import { createTag, deleteTag, listTags, mergeTag, updateTag } from "@/lib/supabase/tags";
+import { createTag, deleteTag, listTagUses, listTags, mergeTag, updateTag } from "@/lib/supabase/tags";
 import {
   FIELD_TYPES,
   FIELD_TYPE_LABELS,
@@ -192,7 +194,38 @@ function CreateTagDialog({ open, onOpenChange, rows, onCreate }) {
   );
 }
 
-function MergeTagDialog({ source, rows, onOpenChange, onMerge }) {
+const MAX_USES = 5;
+
+// Names what still looks for the old tag name, so nobody is left in or out of a send without noticing.
+function TagUses({ projectId, name, note }) {
+  const [uses, setUses] = useState([]);
+  useEffect(() => {
+    let alive = true;
+    listTagUses(projectId, name).then((rows) => alive && setUses(rows));
+    return () => {
+      alive = false;
+    };
+  }, [projectId, name]);
+  if (!uses.length) return null;
+  const more = uses.length - MAX_USES;
+  return (
+    <div className="rounded-lg border border-border bg-surface-card px-3 py-2.5 text-sm">
+      <p className="flex items-start gap-2 font-medium text-foreground">
+        <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" /> {note}
+      </p>
+      <ul className="mt-1.5 list-disc space-y-1 pl-6 text-text-secondary">
+        {uses.slice(0, MAX_USES).map((u, i) => (
+          <li key={`${u.kind}-${u.name}-${i}`} className="break-words">
+            {u.name || "Untitled"} <span className="text-text-tertiary">({u.kind})</span>
+          </li>
+        ))}
+        {more > 0 ? <li>And {number(more)} more</li> : null}
+      </ul>
+    </div>
+  );
+}
+
+function MergeTagDialog({ projectId, source, rows, onOpenChange, onMerge }) {
   const open = !!source;
   const targets = rows.filter((t) => t.name !== source?.name);
   const [target, setTarget] = useState("");
@@ -227,6 +260,7 @@ function MergeTagDialog({ source, rows, onOpenChange, onMerge }) {
             </SelectContent>
           </Select>
         </Field>
+        {source ? <TagUses projectId={projectId} name={source.name} note={`These still look for "${source.name}". Point them at the other tag after merging.`} /> : null}
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={submit} disabled={!target || saving}>
@@ -394,7 +428,7 @@ function EditorActions({ label, dirty, saving, canEdit, canDelete, onDelete, onS
 
 const toTagDraft = (t) => ({ name: t.name, color: t.color, description: t.description });
 
-function TagEditor({ record, rows, canEdit, canDelete, onBack, onSave, onDelete, onMerge, onCatalog }) {
+function TagEditor({ projectId, record, rows, canEdit, canDelete, onBack, onSave, onDelete, onMerge, onCatalog }) {
   const [draft, setDraft] = useState(() => toTagDraft(record));
   const [saving, setSaving] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
@@ -409,12 +443,14 @@ function TagEditor({ record, rows, canEdit, canDelete, onBack, onSave, onDelete,
       return;
     }
     setSaving(true);
-    await onSave(record, { ...draft, name });
+    const saved = await onSave(record, { ...draft, name });
     setSaving(false);
+    if (saved) setDraft(toTagDraft(saved));
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Tags & Fields", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -457,6 +493,7 @@ function TagEditor({ record, rows, canEdit, canDelete, onBack, onSave, onDelete,
                   <Field label="Tag name" htmlFor="te-name" hint={renaming && record.contacts ? `Saving renames it on ${plural(record.contacts, "contact")}.` : undefined}>
                     <Input id="te-name" value={draft.name} disabled={!canEdit} onChange={(e) => set("name")(e.target.value)} />
                   </Field>
+                  {renaming ? <TagUses projectId={projectId} name={record.name} note={`These still look for "${record.name}". Update them after you rename it.`} /> : null}
                   <Field label="Colour" htmlFor="te-color">
                     <TagColorPicker id="te-color" value={draft.color} onChange={set("color")} disabled={!canEdit} />
                   </Field>
@@ -513,12 +550,14 @@ function FieldEditor({ record, completeness, canEdit, canDelete, onBack, onSave,
       return;
     }
     setSaving(true);
-    await onSave(record.id, { ...draft, label: draft.label.trim() || record.key });
+    const saved = await onSave(record.id, { ...draft, label: draft.label.trim() || record.key });
     setSaving(false);
+    if (saved) setDraft(toFieldDraft(saved));
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Tags & Fields", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -696,18 +735,22 @@ export function TagsFieldsScreen() {
 
   const handleCatalog = async (row) => {
     const ok = await handleCreateTag({ name: row.name, color: "zinc", description: "" });
-    if (ok) closeRecord();
+    if (ok) {
+      forgetUnsaved();
+      closeRecord();
+    }
   };
 
   const handleSaveTag = async (record, patch) => {
     const saved = await updateTag(projectId, record, patch);
     if (!saved) {
       toast.error("Couldn't save the tag.");
-      return;
+      return null;
     }
     setData((d) => ({ ...d, tags: d.tags.map((t) => (t.id === saved.id ? saved : t)) }));
     if (patch.name !== record.name) refreshFacets();
     toast.success(patch.name !== record.name && record.contacts ? `Renamed on ${plural(record.contacts, "contact")}.` : "Tag saved.");
+    return saved;
   };
 
   const handleMerge = async (source, into) => {
@@ -718,7 +761,10 @@ export function TagsFieldsScreen() {
     }
     setMergeSource(null);
     setData((d) => ({ ...d, tags: d.tags.filter((t) => t.id !== source.id) }));
-    if (source.id === recordId) closeRecord();
+    if (source.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     refreshFacets();
     toast.success(`Merged "${source.name}" into "${into.name}".`);
   };
@@ -744,10 +790,11 @@ export function TagsFieldsScreen() {
     if (!saved) {
       setData((d) => ({ ...d, fields: d.fields.map((f) => (f.id === id ? before : f)) }));
       toast.error("Couldn't save the field.");
-      return;
+      return null;
     }
     setData((d) => ({ ...d, fields: d.fields.map((f) => (f.id === id ? saved : f)) }));
     toast.success("Field saved.");
+    return saved;
   };
 
   const handleDuplicateField = async (f) => {
@@ -790,7 +837,10 @@ export function TagsFieldsScreen() {
     } else {
       setData((d) => ({ ...d, fields: d.fields.filter((f) => f.id !== item.id) }));
     }
-    if (item.id === recordId) closeRecord();
+    if (item.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success(kind === "tag" ? `Deleted tag "${item.name}".` : `Deleted field "${item.label}".`);
   };
 
@@ -807,6 +857,7 @@ export function TagsFieldsScreen() {
               : "Contacts keep their stored values, but the field disappears from profiles, forms, imports and the segment builder."}
           </DialogDescription>
         </DialogHeader>
+        {deletingTag ? <TagUses projectId={projectId} name={deleteTarget.item.name} note="These look for this tag:" /> : null}
         <DialogFooter>
           <Button variant="ghost" disabled={deleting} onClick={() => setDeleteTarget(null)}>Cancel</Button>
           <Button className={DESTRUCTIVE_BUTTON} disabled={deleting} onClick={() => handleDelete(deleteTarget)}>
@@ -817,7 +868,7 @@ export function TagsFieldsScreen() {
     </Dialog>
   );
 
-  const mergeDialog = <MergeTagDialog source={mergeSource} rows={tagRows} onOpenChange={(o) => !o && setMergeSource(null)} onMerge={handleMerge} />;
+  const mergeDialog = <MergeTagDialog projectId={projectId} source={mergeSource} rows={tagRows} onOpenChange={(o) => !o && setMergeSource(null)} onMerge={handleMerge} />;
 
   const openTag = tagRows.find((t) => t.id === recordId);
   const openField = data.fields.find((f) => f.id === recordId);
@@ -829,6 +880,7 @@ export function TagsFieldsScreen() {
       <>
         <TagEditor
           key={openTag.id}
+          projectId={projectId}
           record={openTag}
           rows={tagRows}
           canEdit={canEdit}

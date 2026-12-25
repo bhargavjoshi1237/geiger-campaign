@@ -17,8 +17,9 @@ function paragraphs(text) {
 function safeHref(href) {
   const h = String(href || "").trim();
   if (!h) return null;
-  if (h.startsWith("#") || /^https?:\/\//i.test(h) || h.startsWith("/") || h.startsWith("mailto:")) return h;
-  return null;
+  if (h.startsWith("#") || /^https?:\/\//i.test(h) || h.startsWith("/") || /^(mailto|tel):/i.test(h)) return h;
+  // "example.com/shop", typed without https://.
+  return /^[\w-]+(\.[\w-]+)+([/?#]\S*)?$/.test(h) ? `https://${h}` : null;
 }
 
 function Cta({ label, href, variant = "default" }) {

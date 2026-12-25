@@ -12,7 +12,7 @@ export async function POST(request, { params }) {
     await requirePermission(projectId, "campaign.social.edit");
     const { text } = await readJson(request);
     if (!String(text || "").trim()) throw badRequest("Enter a sample comment.");
-    if (!aiConfigured()) throw notConfigured("AI isn't configured. Set CAMPAIGN_LLM_BASE_URL, CAMPAIGN_LLM_API_KEY and CAMPAIGN_LLM_MODEL.");
+    if (!aiConfigured()) throw notConfigured("AI features aren't switched on for this workspace yet.");
     const labels = await classifyComment(text);
     if (!labels) throw notConfigured("The AI provider didn't return a classification. Try again.");
     return { labels: { spam: labels.spam, toxicity: labels.toxicity, negative: labels.negative }, reason: labels.reason };

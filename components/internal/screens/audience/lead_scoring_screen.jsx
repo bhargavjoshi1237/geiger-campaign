@@ -9,6 +9,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
@@ -55,6 +56,7 @@ import {
 import { ConditionRow } from "./condition_builder";
 import { useAudienceCatalog } from "./use_audience_catalog";
 import { DESTRUCTIVE_BUTTON, DESTRUCTIVE_GHOST, DIALOG_BODY, DIALOG_SCROLL, OUTLINE_BUTTON, TRIGGER_LABELS, number, plural } from "./constants";
+import { sameData } from "@/lib/workspace/same_data";
 
 const BAND_ICONS = { hot: Flame, warm: ThermometerSun, cold: Snowflake };
 
@@ -248,7 +250,7 @@ function RuleEditor({ record, fields, eventNames, canEdit, canDelete, onBack, on
   const [draft, setDraft] = useState(() => toDraft(record, fields));
   const [saving, setSaving] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
-  const dirty = JSON.stringify(fromDraft(draft)) !== JSON.stringify(fromDraft(toDraft(record, fields)));
+  const dirty = !sameData(fromDraft(draft), fromDraft(toDraft(record, fields)));
 
   const save = async () => {
     const error = draftError(draft);
@@ -263,6 +265,7 @@ function RuleEditor({ record, fields, eventNames, canEdit, canDelete, onBack, on
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Lead scoring", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -316,7 +319,7 @@ function RuleEditor({ record, fields, eventNames, canEdit, canDelete, onBack, on
               <SettingsList className="mt-5 border-t border-border pt-4">
                 <SettingRow
                   title="Rule active"
-                  description="Inactive rules stop counting at the next recompute but keep their settings."
+                  description="Inactive rules stop counting within the hour but keep their settings."
                   control={<Switch checked={draft.active} disabled={!canEdit} onCheckedChange={set("active")} aria-label="Rule active" />}
                 />
               </SettingsList>
@@ -423,7 +426,7 @@ export function LeadScoringScreen() {
     const facets = await scanContactFacets(projectId);
     setRecomputing(false);
     if (facets) setData((d) => ({ ...d, scores: facets.scores }));
-    toast.success(`Scored ${plural(res.data.contacts, "contact")} — ${number(res.data.updated)} changed.`);
+    toast.success(res.data.rules ? `Scored ${plural(res.data.contacts, "contact")}, ${number(res.data.updated)} changed.` : `No rule is on, so ${plural(res.data.updated, "score")} went back to zero.`);
   };
 
   const handleCreate = async (input) => {
@@ -435,7 +438,7 @@ export function LeadScoringScreen() {
       return false;
     }
     setData((d) => ({ ...d, rules: [created, ...d.rules] }));
-    toast.success(`Created "${created.name}". Recompute scores to apply it.`);
+    toast.success(`Created "${created.name}". Scores update every hour, or recompute them now.`);
     return true;
   };
 
@@ -479,14 +482,17 @@ export function LeadScoringScreen() {
   const handleDelete = async (r) => {
     setDeleteTarget(null);
     setData((d) => ({ ...d, rules: d.rules.filter((x) => x.id !== r.id) }));
-    if (r.id === recordId) closeRecord();
+    if (r.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteScoringRule(r.id);
     if (!ok) {
       setData((d) => ({ ...d, rules: [r, ...d.rules] }));
       toast.error("Couldn't delete the rule.");
       return;
     }
-    toast.success(`Deleted "${r.name}". Recompute scores to remove its points.`);
+    toast.success(`Deleted "${r.name}". Its points come off within the hour, or recompute them now.`);
   };
 
   const deleteDialog = (
@@ -495,7 +501,7 @@ export function LeadScoringScreen() {
         <DialogHeader>
           <DialogTitle>Delete rule</DialogTitle>
           <DialogDescription>
-            Delete <span className="font-medium text-foreground">{deleteTarget?.name}</span>? Its points come off contacts at the next recompute.
+            Delete <span className="font-medium text-foreground">{deleteTarget?.name}</span>? Its points come off contacts within the hour.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -584,11 +590,11 @@ export function LeadScoringScreen() {
     <MainScreenWrapper>
       <ScreenHeader
         title="Lead Scoring"
-        description="Rank contacts 0–100 from engagement, tracked events and profile data so sales and automations focus on the warmest leads."
+        description="Rank contacts 0–100 from engagement, tracked events and profile data so sales and automations focus on the warmest leads. Scores update every hour."
         actions={
           canEdit ? (
             <>
-              <Button variant="outline" className={OUTLINE_BUTTON} onClick={recompute} disabled={recomputing || !activeCount}>
+              <Button variant="outline" className={OUTLINE_BUTTON} onClick={recompute} disabled={recomputing || (!activeCount && !data.scores.some((score) => score > 0))}>
                 {recomputing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Recompute scores
               </Button>
               <Button onClick={() => setCreateOpen(true)} disabled={catalog.loading}>

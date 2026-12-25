@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
 import {
   AppWindow,
   ArrowUpRight,
@@ -27,6 +26,7 @@ import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers"
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
+import { downloadCsv, toCsv } from "@/lib/audience/csv";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
 import { listDeliveries } from "@/lib/supabase/deliveries";
 import { getDelivery, listDeliveryEvents } from "@/lib/supabase/message_logs";
@@ -59,6 +59,7 @@ import {
   isFailed,
   useNow,
 } from "@/components/internal/screens/channels/channels_kit";
+import { shown } from "@/lib/settings/current_locale";
 
 // Every message any channel sent (campaign, automation, API, test…) from campaign.deliveries, with filters,
 // CSV export and a read-only detail: delivery fields plus the lifecycle and tracked events behind it.
@@ -116,7 +117,7 @@ const LOG_NAV = [
 ];
 
 const pct = (n, d) => (d ? `${Math.round((n / d) * 100)}%` : "—");
-const num = (n) => Number(n || 0).toLocaleString("en-US");
+const num = (n) => shown().number(Number(n || 0));
 
 function ChannelCell({ channel }) {
   const Icon = CHANNEL_ICON[channel] || Mail;
@@ -129,23 +130,10 @@ function ChannelCell({ channel }) {
 
 const sourceLabel = (d) => (d.sourceType === "transactional" && d.templateKey ? `API · ${d.templateKey}` : SOURCE_LABEL[d.sourceType] || d.sourceType);
 
-const csvCell = (v) => {
-  const s = String(v ?? "");
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
-
 function exportCsv(rows) {
   const header = ["created_at", "channel", "to", "subject", "source", "template", "status", "provider", "provider_id", "error", "opens", "clicks", "id"];
-  const lines = rows.map((d) =>
-    [d.createdAt, d.channel, d.to, d.subject, d.sourceType, d.templateKey || "", d.status, d.provider, d.providerId || "", d.error, d.openCount, d.clickCount, d.id].map(csvCell).join(","),
-  );
-  const blob = new Blob([[header.join(","), ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `message-logs-${new Date().toISOString().slice(0, 10)}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const lines = rows.map((d) => [d.createdAt, d.channel, d.to, d.subject, d.sourceType, d.templateKey || "", d.status, d.provider, d.providerId || "", d.error, d.openCount, d.clickCount, d.id]);
+  downloadCsv(`message-logs-${new Date().toISOString().slice(0, 10)}.csv`, toCsv([header, ...lines]));
 }
 
 // "email.clicked" -> "clicked"; anything else keeps its name.
@@ -251,7 +239,7 @@ function MessageDetail({ delivery, projectId, onBack }) {
                 <SettingRow title="Queued" description="When the message was logged." control={value(formatDateTime(d.createdAt))} />
                 {d.sentAt ? <SettingRow title="Sent" description="When the provider accepted it." control={value(formatDateTime(d.sentAt))} /> : null}
                 {d.channel === "email" ? <SettingRow title="Opens · clicks" description="Tracked opens and link clicks." control={value(`${num(d.openCount)} · ${num(d.clickCount)}`)} /> : null}
-                {d.cost > 0 ? <SettingRow title="Cost" description="As reported by the provider." control={value(`${d.cost.toFixed(4)} ${d.currency}`)} /> : null}
+                {d.cost > 0 ? <SettingRow title="Cost" description="As reported by the provider." control={value(`${shown().number(d.cost, { minimumFractionDigits: 4, maximumFractionDigits: 4 })} ${d.currency}`)} /> : null}
                 {d.error ? (
                   <SettingRow title="Error" description="Why the message didn't go through." control={<span className="max-w-[360px] text-right text-sm text-red-600 dark:text-red-400">{d.error}</span>} />
                 ) : null}

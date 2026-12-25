@@ -14,14 +14,14 @@ import {
   cn,
 } from "@geiger/ui";
 import { campaignRollup, deliveryFlags, groupBy, sendTime } from "@/lib/reporting/aggregate";
-import { formatCurrency, formatDateTime, formatMetric, formatNumber } from "@/lib/reporting/format";
 import { explainCampaign } from "@/lib/reporting/insights";
 import { channelLabel, creditsByCampaign, prepareSources } from "@/lib/reporting/query";
 import { toTime } from "@/lib/reporting/ranges";
 import { exportCsv } from "./report_export";
 import { CampaignPicker } from "./campaign_picker";
 import { InsightPanel } from "./insight_panel";
-import { ExportButton, GroupedBars, ReportFailed, ReportLoading, TrendChart, TruncatedNote } from "./report_ui";
+import { ExportButton, GroupedBars, OtherCurrenciesNote, ReportFailed, ReportLoading, TrendChart, TruncatedNote } from "./report_ui";
+import { useReportFormat } from "./use_report_format";
 import { useReportSources } from "./use_report_sources";
 
 const STORAGE_KEY = "geiger-campaign:comparison";
@@ -89,15 +89,23 @@ function timeline(own, kind, { hours, step }) {
 
 const hoursLabel = (h) => (h === 0 ? "Send" : h % 24 === 0 ? `${h / 24}d` : `${h}h`);
 
-function cell(row, rollup, campaign, currency) {
-  if (row.format === "date") return campaign.sentAt ? formatDateTime(campaign.sentAt) : "—";
+function cell(row, rollup, campaign, currency, fmt) {
+  if (row.format === "date") return fmt.dateTime(campaign.sentAt);
   if (row.format === "channel") return channelLabel(campaign.channel);
-  if (row.format === "currency") return rollup[row.key] ? formatCurrency(rollup[row.key], currency, { cents: row.key === "revenuePerRecipient" }) : "—";
-  return formatMetric(rollup[row.key], row.format === "percent" ? "percent" : "number");
+  if (row.format === "currency") return rollup[row.key] ? fmt.money(rollup[row.key], currency, { cents: row.key === "revenuePerRecipient" ? true : "auto" }) : "—";
+  return fmt.metric(rollup[row.key], row.format === "percent" ? "percent" : "number");
+}
+
+// Credited revenue the compared campaigns made in other currencies, added up per currency.
+function otherTotals(credits) {
+  const totals = {};
+  for (const credit of credits) for (const [currency, amount] of Object.entries(credit?.others || {})) totals[currency] = (totals[currency] || 0) + amount;
+  return Object.entries(totals).map(([currency, total]) => ({ currency, total }));
 }
 
 export function CampaignComparisonScreen() {
   const canUseAi = useCan("campaign.ai.use");
+  const fmt = useReportFormat();
   const [selection, setSelection] = useState(null);
   const [focus, setFocus] = useState(null);
   const [kind, setKind] = useState("opens");
@@ -142,11 +150,11 @@ export function CampaignComparisonScreen() {
     : [...compared].sort((a, b) => (b.rollup.clickRate ?? -1) - (a.rollup.clickRate ?? -1))[0]?.campaign.id || null;
 
   const analysis = useMemo(
-    () => (base && focusId ? explainCampaign(focusId, { campaigns: base.p.campaigns, deliveries: base.p.deliveries, attributedByCampaign: base.credits }) : null),
-    [base, focusId],
+    () => (base && focusId ? explainCampaign(focusId, { campaigns: base.p.campaigns, deliveries: base.p.deliveries, attributedByCampaign: base.credits, format: fmt }) : null),
+    [base, focusId, fmt],
   );
 
-  const currency = base?.p.currency.currency || "USD";
+  const currency = base?.p.currency.currency;
   const seriesKeys = compared.map((x, i) => ({ key: `c${i}`, label: x.campaign.name, id: x.campaign.id }));
 
   const best = useMemo(() => {
@@ -169,7 +177,7 @@ export function CampaignComparisonScreen() {
       render: (r) => {
         const v = rollup[r.key];
         const isBest = best[r.key] != null && v === best[r.key] && compared.length > 1;
-        return <span className={cn("tabular-nums", isBest ? "font-semibold text-foreground" : "text-muted-foreground")}>{cell(r, rollup, campaign, currency)}</span>;
+        return <span className={cn("tabular-nums", isBest ? "font-semibold text-foreground" : "text-muted-foreground")}>{cell(r, rollup, campaign, currency, fmt)}</span>;
       },
     })),
   ];
@@ -200,7 +208,7 @@ export function CampaignComparisonScreen() {
   const exportComparison = () => {
     const rows = ROWS.map((r) => ({
       metric: r.label,
-      ...Object.fromEntries(compared.map(({ campaign, rollup }) => [campaign.id, cell(r, rollup, campaign, currency)])),
+      ...Object.fromEntries(compared.map(({ campaign, rollup }) => [campaign.id, cell(r, rollup, campaign, currency, fmt)])),
     }));
     exportCsv("campaign-comparison.csv", rows, [{ key: "metric", header: "Metric" }, ...compared.map(({ campaign }) => ({ key: campaign.id, header: campaign.name }))]);
   };
@@ -247,6 +255,7 @@ export function CampaignComparisonScreen() {
       {compared.length ? (
         <>
           <DataTable columns={columns} data={ROWS} getRowKey={(r) => r.key} />
+          <OtherCurrenciesNote others={otherTotals(compared.map((x) => base.credits.get(x.campaign.id)))} />
 
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <SectionCard title="Normalized rates" description="Rates per delivered message, so sends of different sizes compare fairly." bodyPadding={false}>
@@ -294,7 +303,7 @@ export function CampaignComparisonScreen() {
           />
 
           <p className="text-xs text-text-tertiary">
-            {formatNumber(compared.reduce((s, x) => s + x.rollup.delivered, 0))} delivered messages compared. Revenue uses last-click attribution with a 7-day window; see Attribution to change the model. Best value per row is in bold.{" "}
+            {fmt.number(compared.reduce((s, x) => s + x.rollup.delivered, 0))} delivered messages compared. Revenue uses last-click attribution with a 7-day window; see Attribution to change the model. Best value per row is in bold.{" "}
             {compared.some((x) => x.rollup.source === "cached") ? "Some campaigns predate the loaded send log and use their cached totals." : ""}
           </p>
         </>

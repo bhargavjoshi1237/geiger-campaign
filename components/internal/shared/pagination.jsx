@@ -12,6 +12,7 @@ import {
   DropdownMenuTrigger,
   cn,
 } from "@geiger/ui";
+import { shown } from "@/lib/settings/current_locale";
 
 // Suite list footer (ported from geiger-events): page size on the left, page controls on the right.
 
@@ -158,9 +159,9 @@ export function ListPagination({
         </span>
         <span className="tabular-nums">
           <span className="text-foreground">
-            {from.toLocaleString("en-US")}–{to.toLocaleString("en-US")}
+            {shown().number(from)}–{shown().number(to)}
           </span>{" "}
-          of {total.toLocaleString("en-US")} {itemLabel}
+          of {shown().number(total)} {itemLabel}
         </span>
       </div>
 

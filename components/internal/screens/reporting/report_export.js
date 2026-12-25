@@ -1,6 +1,5 @@
 "use client";
 
-import { formatMetric } from "@/lib/reporting/format";
 import { resultTable } from "@/lib/reporting/query";
 
 // Client-side CSV export for the reporting screens; columns are [{ key, header }].
@@ -42,5 +41,4 @@ export function exportReportResult(name, result) {
     c.key === "value" ? { ...c, header: `${c.header}${result.metric.format === "percent" ? " (%)" : result.metric.format === "currency" ? ` (${result.currency})` : ""}` } : c,
   );
   exportCsv(`${slugify(name)}.csv`, out, cols);
-  return formatMetric(result.value, result.metric.format, result.currency);
 }

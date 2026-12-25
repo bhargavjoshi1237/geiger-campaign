@@ -20,6 +20,7 @@ import { ConnectDialog, SetupNotice, setupGap } from "./connect_dialogs";
 import { RulesPanel } from "./rules_panel";
 import { useNow, useOAuthReturn, useSocialConfig, useSocialConnections } from "./hooks";
 import { DAY, HEALTH_MAP, healthStatus, needsAttention, recentlyAt, relativeTime, tokenLabel, webhookLabel, windowState } from "./view_model";
+import { shown } from "@/lib/settings/current_locale";
 
 // One social messaging channel (Instagram, Messenger, Telegram, TikTok, RCS): its connected accounts with live
 // health, the platform rules it sends under, webhook status and recent activity. A row opens the account editor.
@@ -105,10 +106,10 @@ function WebhookCard({ channel, config, connections, now }) {
   const sharedUrl = meta ? config?.meta?.webhookUrl : channel === "tiktok" ? config?.tiktok?.webhookUrl : null;
   const fields = channel === "instagram" ? INSTAGRAM_WEBHOOK_FIELDS : channel === "messenger" ? [...PAGE_WEBHOOK_FIELDS, "leadgen"] : channel === "telegram" ? TELEGRAM_ALLOWED_UPDATES : [];
   const verification = {
-    instagram: "X-Hub-Signature-256, signed with META_APP_SECRET",
-    messenger: "X-Hub-Signature-256, signed with META_APP_SECRET",
+    instagram: "X-Hub-Signature-256, signed with the Meta app's secret",
+    messenger: "X-Hub-Signature-256, signed with the Meta app's secret",
     telegram: "Secret token header set when the webhook is registered",
-    tiktok: "TikTok-Signature, signed with TIKTOK_APP_SECRET",
+    tiktok: "TikTok-Signature, signed with the TikTok app's secret",
     rcs: "HMAC with the agent's webhook client token",
   }[channel];
 
@@ -272,12 +273,12 @@ export function SocialChannelScreen({ channel, title, description, icon: Icon })
     const active = conversations.filter((c) => recentlyAt(c.lastInboundAt, now, 7 * DAY)).length;
     const open = dms.filter((c) => windowState(c, channel, now).state === "open").length;
     return [
-      { label: "Accounts", value: live.length.toLocaleString("en-US"), footer: live.length ? (attention ? `${attention} need attention` : "all healthy") : "none connected" },
+      { label: "Accounts", value: shown().number(live.length), footer: live.length ? (attention ? `${attention} need attention` : "all healthy") : "none connected" },
       WINDOWED.has(channel)
-        ? { label: "Open windows", value: open.toLocaleString("en-US"), footer: "free-form replies allowed now" }
-        : { label: channel === "telegram" ? "Started the bot" : "Conversations", value: dms.length.toLocaleString("en-US"), footer: "all time" },
-      { label: "Active conversations", value: active.toLocaleString("en-US"), footer: "inbound in the last 7 days" },
-      { label: "Sent", value: sent.toLocaleString("en-US"), footer: `${blocked} blocked by a platform rule (7d)` },
+        ? { label: "Open windows", value: shown().number(open), footer: "free-form replies allowed now" }
+        : { label: channel === "telegram" ? "Started the bot" : "Conversations", value: shown().number(dms.length), footer: "all time" },
+      { label: "Active conversations", value: shown().number(active), footer: "inbound in the last 7 days" },
+      { label: "Sent", value: shown().number(sent), footer: `${blocked} blocked by a platform rule (7d)` },
     ];
   }, [live, conversations, deliveries, channel, now]);
 
@@ -379,7 +380,7 @@ export function SocialChannelScreen({ channel, title, description, icon: Icon })
     { key: "health", header: "Health", className: "whitespace-nowrap", render: (c) => <StatusPill status={healthStatus(c)} map={HEALTH_MAP} /> },
     { key: "token", header: "Token", className: "whitespace-nowrap text-muted-foreground", render: (c) => tokenLabel(c, now) },
     { key: "webhook", header: "Webhook", className: "whitespace-nowrap text-muted-foreground", render: (c) => webhookLabel(c) },
-    { key: "conversations", header: "Conversations", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => (conversationCount.get(c.id) || 0).toLocaleString("en-US") },
+    { key: "conversations", header: "Conversations", align: "right", className: "tabular-nums text-muted-foreground", render: (c) => shown().number(conversationCount.get(c.id) || 0) },
     { key: "checked", header: "Last checked", className: "whitespace-nowrap tabular-nums text-muted-foreground", render: (c) => relativeTime(c.health?.checkedAt || c.lastCheckedAt, now) },
     {
       key: "actions",

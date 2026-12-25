@@ -18,6 +18,7 @@ import {
 } from "@geiger/ui";
 import { listAssets, uploadAsset } from "@/lib/supabase/assets";
 import { getUser } from "@/lib/supabase/user";
+import { readableImage, unreadableMessage } from "@/lib/content/compress";
 import { MAX_UPLOAD_BYTES } from "@/lib/content/files";
 
 // Pick an image from the asset library, or upload one into it, for logos, page blocks and popups.
@@ -32,7 +33,9 @@ export function AssetPicker({ open, onOpenChange, projectId, onPick, title = "Ch
     if (!open || !projectId) return undefined;
     let cancelled = false;
     listAssets(projectId, { kind: "image" }).then((rows) => {
-      if (!cancelled) setAssets(rows ?? []);
+      if (cancelled) return;
+      if (!rows) toast.error("Couldn't load your images. You can still upload one.");
+      setAssets(rows ?? []);
     });
     return () => {
       cancelled = true;
@@ -62,6 +65,10 @@ export function AssetPicker({ open, onOpenChange, projectId, onPick, title = "Ch
       toast.error(`"${file.name}" is over the 25 MB limit.`);
       return;
     }
+    if (!(await readableImage(file))) {
+      toast.error(unreadableMessage(file));
+      return;
+    }
     setUploading(true);
     const user = await getUser().catch(() => null);
     const asset = await uploadAsset(projectId, file, { folder, compress, createdBy: user?.id ?? null });
@@ -80,7 +87,9 @@ export function AssetPicker({ open, onOpenChange, projectId, onPick, title = "Ch
       <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>Pick from your asset library or upload a new image. Uploads are optimised to under 500 KB.</DialogDescription>
+          <DialogDescription>
+            Pick from your asset library or upload a new image.{compress ? " Uploads are optimized to under 500 KB." : ""}
+          </DialogDescription>
         </DialogHeader>
         <div className="flex items-center justify-between gap-3">
           <input

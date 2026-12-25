@@ -31,6 +31,7 @@ import { createMemberSnapshot, normalizeMemberSnapshot, softDeleteMemberSnapshot
 import { PLATFORMS, isTelegramPlatform } from "@/lib/communities/platforms";
 import { DateTimeField, ListEmptyState, OUTLINE_BUTTON, PRIMARY_BUTTON, useNow } from "./communities_kit";
 import { formatCompact, formatDateTime, formatNumber, fromLocalInput, toLocalInput } from "./constants";
+import { shownDay } from "@/lib/settings/current_locale";
 
 const CHART_CONFIG = { count: { label: "Followers", color: "var(--chart-series-1)" } };
 const TOOLTIP_CLASS = "bg-surface-subtle border-border text-foreground";
@@ -67,7 +68,7 @@ export function dailySeries(snapshots, sinceMs) {
   }
   return [...byDay.entries()].map(([day, count]) => ({
     day,
-    label: new Date(`${day}T00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+    label: shownDay(day, { month: "short", day: "numeric" }),
     count,
   }));
 }

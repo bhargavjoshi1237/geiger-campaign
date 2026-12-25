@@ -31,6 +31,7 @@ import { CHANNEL_MANAGE, DisconnectDialog, ListEmptyState, OUTLINE_BUTTON, Secti
 import { ConnectDialog, setupGap } from "@/components/internal/screens/channels/social/connect_dialogs";
 import { useNow, useOAuthReturn, useSocialConfig, useSocialConnections } from "@/components/internal/screens/channels/social/hooks";
 import { HEALTH_MAP, healthStatus, needsAttention, networkFor, relativeTime, tokenLabel, webhookLabel } from "@/components/internal/screens/channels/social/view_model";
+import { shown } from "@/lib/settings/current_locale";
 
 // Every social account connected to the project across Instagram, Facebook Pages, Telegram, TikTok and RCS, with
 // health at a glance. Connect / reconnect / disconnect run the same flows as each channel screen.
@@ -127,9 +128,9 @@ export function SocialAccountsScreen() {
     const networks = new Set(live.map((c) => c.channel)).size;
     const checked = live.filter((c) => c.health?.checkedAt || c.lastCheckedAt).length;
     return [
-      { label: "Connected accounts", value: live.length.toLocaleString("en-US"), footer: `${checked} health-checked` },
-      { label: "Need attention", value: attention.toLocaleString("en-US"), footer: "permissions, webhook or pending" },
-      { label: "Reconnect needed", value: reauth.toLocaleString("en-US"), footer: "token expired or revoked" },
+      { label: "Connected accounts", value: shown().number(live.length), footer: `${checked} health-checked` },
+      { label: "Need attention", value: shown().number(attention), footer: "permissions, webhook or pending" },
+      { label: "Reconnect needed", value: shown().number(reauth), footer: "token expired or revoked" },
       { label: "Networks", value: `${networks} of ${SOCIAL_CHANNELS.length}`, footer: "with at least one account" },
     ];
   }, [live]);

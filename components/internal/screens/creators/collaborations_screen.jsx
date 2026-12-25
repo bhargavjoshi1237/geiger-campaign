@@ -6,8 +6,10 @@ import { CalendarClock, ClipboardList, Copy, ExternalLink, FileSignature, FileTe
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import { EditorShell } from "@/components/internal/shared/editor_shell";
+import { useUnsavedChanges } from "@/components/internal/shared/unsaved_changes";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { getUser } from "@/lib/supabase/user";
 import {
@@ -76,6 +78,7 @@ import {
   useCanManageCreators,
   useCreatorDirectory,
 } from "./creators_kit";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const COLLAB_NAV = [
   { key: "overview", label: "Overview", icon: LayoutList, desc: "Status, fee, dates and the creator's affiliate link." },
@@ -233,17 +236,21 @@ function CollaborationEditor({ record, creator, links, canManage, onBack, onSave
       };
     });
 
-  const save = () => {
+  const save = async () => {
     const patch = { ...draft, campaignName: draft.campaignName.trim() || "Untitled collaboration", fee: Number(draft.fee) || 0 };
     if (draft.status !== record.status) patch.completedAt = draft.status === "completed" ? new Date().toISOString() : null;
-    onSave(record.id, patch);
+    const saved = await onSave(record.id, patch);
+    if (saved) setDraft(toDraft(saved));
+    return Boolean(saved);
   };
+  const unsaved = useUnsavedChanges(canManage && dirty, { onSave: save });
 
   const live = draft.deliverables.filter((d) => d.status === "live").length;
 
   return (
     <EditorShell
-      back={{ label: "Back", onClick: onBack }}
+      back={{ label: "Back", onClick: () => unsaved.guard(onBack) }}
+      after={unsaved.dialog}
       title={
         <InlineTitleInput
           value={draft.campaignName}
@@ -413,7 +420,7 @@ function CollaborationEditor({ record, creator, links, canManage, onBack, onSave
                   {draft.deliverables.map((d, i) => {
                     const state = deliverableState(d);
                     return (
-                      <div key={d.id} className="grid gap-3 px-5 py-4 lg:grid-cols-[1.2fr_150px_150px_1.5fr_auto] lg:items-end">
+                      <div key={d.id} className="grid gap-3 px-5 py-4 sm:grid-cols-[minmax(0,1fr)_150px_150px]">
                         <Field label="Deliverable">
                           <Select value={d.kind} onValueChange={(v) => setDeliverable(i, { kind: v })} disabled={locked}>
                             <SelectTrigger className="w-full">
@@ -445,31 +452,33 @@ function CollaborationEditor({ record, creator, links, canManage, onBack, onSave
                             </SelectContent>
                           </Select>
                         </Field>
-                        <Field label="Live URL" htmlFor={`dl-url-${d.id}`}>
-                          <div className="flex gap-2">
-                            <Input id={`dl-url-${d.id}`} value={d.url} onChange={(e) => setDeliverable(i, { url: e.target.value })} disabled={locked} placeholder="https://" />
-                            {d.url ? (
-                              <Button variant="ghost" size="icon" asChild aria-label="Open live post">
-                                <a href={d.url} target="_blank" rel="noopener noreferrer">
-                                  <ExternalLink className="h-4 w-4" />
-                                </a>
+                        <div className="flex items-end gap-2 sm:col-span-3">
+                          <Field label="Live URL" htmlFor={`dl-url-${d.id}`} className="min-w-0 flex-1">
+                            <div className="flex gap-2">
+                              <Input id={`dl-url-${d.id}`} value={d.url} onChange={(e) => setDeliverable(i, { url: e.target.value })} disabled={locked} placeholder="https://" />
+                              {d.url ? (
+                                <Button variant="ghost" size="icon" asChild aria-label="Open live post">
+                                  <a href={d.url} target="_blank" rel="noopener noreferrer">
+                                    <ExternalLink className="h-4 w-4" />
+                                  </a>
+                                </Button>
+                              ) : null}
+                            </div>
+                          </Field>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {state === "overdue" ? <StatusPill status="overdue" map={DELIVERABLE_STATUS_MAP} /> : null}
+                            {canManage ? (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label="Remove deliverable"
+                                className="text-text-secondary hover:text-red-600 dark:hover:text-red-400"
+                                onClick={() => setDraft((x) => ({ ...x, deliverables: x.deliverables.filter((_, idx) => idx !== i) }))}
+                              >
+                                <Trash2 className="h-4 w-4" />
                               </Button>
                             ) : null}
                           </div>
-                        </Field>
-                        <div className="flex items-center gap-2 lg:pb-1.5">
-                          {state === "overdue" ? <StatusPill status="overdue" map={DELIVERABLE_STATUS_MAP} /> : null}
-                          {canManage ? (
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              aria-label="Remove deliverable"
-                              className="text-text-secondary hover:text-red-600 dark:hover:text-red-400"
-                              onClick={() => setDraft((x) => ({ ...x, deliverables: x.deliverables.filter((_, idx) => idx !== i) }))}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          ) : null}
                         </div>
                       </div>
                     );
@@ -585,7 +594,7 @@ export function CollaborationsScreen() {
       { label: "Open collaborations", value: formatNumber(open.length), footer: `${collabs.filter((c) => c.status === "completed").length} completed` },
       { label: "Due this week", value: formatNumber(dueWeek), footer: "Pending deliverables" },
       { label: "Overdue", value: formatNumber(overdue), footer: overdue ? "Reminders go out automatically" : "Nothing late" },
-      { label: "Committed fees", value: formatMoney(fees, currency), footer: Object.keys(counts).length > 1 ? `${currency} only · ${Object.keys(counts).length} currencies` : "Excludes cancelled" },
+      { label: "Committed fees", value: statValue(formatMoney(fees, currency)), footer: Object.keys(counts).length > 1 ? `${currency} only · ${Object.keys(counts).length} currencies` : "Excludes cancelled" },
     ];
   }, [collabs]);
 
@@ -649,12 +658,16 @@ export function CollaborationsScreen() {
       toast.error("Couldn't save the collaboration.");
       reload();
     }
+    return saved;
   };
 
   const handleDelete = async (collab) => {
     setDeleteTarget(null);
     setCollabs((prev) => prev.filter((c) => c.id !== collab.id));
-    if (collab.id === recordId) closeRecord();
+    if (collab.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteCollaboration(collab.id);
     if (ok) toast.success(`Deleted "${collab.campaignName}".`);
     else {

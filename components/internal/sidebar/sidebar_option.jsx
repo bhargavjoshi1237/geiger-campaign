@@ -39,6 +39,7 @@ export function SidebarOption({
         type="button"
         onClick={subItems ? onToggle : () => onClick?.()}
         isActive={isActive}
+        aria-expanded={subItems ? Boolean(isExpanded) : undefined}
         tooltip={title}
         className={cn(
           "transition-all text-sm h-9 group-data-[collapsible=icon]:justify-center",

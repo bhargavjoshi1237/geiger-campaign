@@ -1,47 +1,5 @@
-// Display formatters shared by the Data and Integrations screens (pure).
-
-const RTF = typeof Intl !== "undefined" && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat("en-US", { numeric: "auto" }) : null;
-
-const UNITS = [
-  ["year", 31_536_000_000],
-  ["month", 2_592_000_000],
-  ["week", 604_800_000],
-  ["day", 86_400_000],
-  ["hour", 3_600_000],
-  ["minute", 60_000],
-];
-
-// "3 minutes ago", "in 2 hours", "just now"; "Never" for empty.
-export function relativeTime(iso, { empty = "Never" } = {}) {
-  if (!iso) return empty;
-  const t = Date.parse(iso);
-  if (!Number.isFinite(t)) return empty;
-  const diff = t - Date.now();
-  if (Math.abs(diff) < 45_000) return "just now";
-  for (const [unit, ms] of UNITS) {
-    if (Math.abs(diff) >= ms || unit === "minute") {
-      const value = Math.round(diff / ms);
-      return RTF ? RTF.format(value, unit) : `${Math.abs(value)} ${unit}${Math.abs(value) === 1 ? "" : "s"} ${diff < 0 ? "ago" : "from now"}`;
-    }
-  }
-  return empty;
-}
-
-export function formatDate(iso, empty = "—") {
-  if (!iso) return empty;
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? empty : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-}
-
-export function formatDateTime(iso, empty = "—") {
-  if (!iso) return empty;
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? empty
-    : d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
-}
-
-export const formatNumber = (n) => Number(n || 0).toLocaleString("en-US");
+// Button styles, the app's own address and copying, shared by the Data and Integrations screens (pure).
+// Numbers and dates come from useDataFormat(), which follows Settings -> General.
 
 export const OUTLINE_BUTTON = "border-border bg-transparent text-muted-foreground hover:bg-surface-active hover:text-foreground";
 

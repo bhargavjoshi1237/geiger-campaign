@@ -15,6 +15,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Store,
   TicketPercent,
   Trash2,
 } from "lucide-react";
@@ -23,14 +24,15 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import { apiPost } from "@/lib/api/client";
 import { getUser } from "@/lib/supabase/user";
-import { countCouponCodes, createCoupon, listCouponCodes, listCoupons, softDeleteCoupon, updateCoupon } from "@/lib/supabase/coupons";
+import { countCouponCodes, createCoupon, getCoupon, listCouponCodes, listCoupons, listRedeemedCodes, softDeleteCoupon, updateCoupon } from "@/lib/supabase/coupons";
 import { listOrders } from "@/lib/supabase/orders";
 import { listStores } from "@/lib/supabase/stores";
-import { MAX_CODES_PER_RUN, couponCodesToCsv, couponDisplayStatus, formatCouponValue } from "@/lib/commerce/coupons";
+import { MAX_CODES_PER_RUN, couponCodesToCsv, couponDisplayStatus } from "@/lib/commerce/coupons";
 import { netRevenue, totalInPrimaryCurrency } from "@/lib/commerce/metrics";
 import {
   Badge,
@@ -68,16 +70,12 @@ import {
   DANGER_ICON_BUTTON,
   OUTLINE_BUTTON,
   copyText,
-  count,
-  dateInputToIso,
-  formatDate,
-  formatDateTime,
-  isoToDateInput,
-  money,
-  moneyShort,
   toFilterOptions,
 } from "./constants";
 import { ConfirmDialog, ListEmpty, ReadOnly } from "./commerce_ui";
+import { pushCouponToStore } from "./coupons/push_runner";
+import { CouponStoreSection, couponStores, removeCouponFromStore } from "./coupons/store_section";
+import { useCommerceFormat } from "./use_commerce_format";
 
 const STATUS_FILTER_OPTIONS = toFilterOptions(COUPON_STATUS_MAP, "All statuses");
 const KIND_FILTER_OPTIONS = toFilterOptions(COUPON_KIND_MAP, "All types");
@@ -87,10 +85,12 @@ const COUPON_NAV = [
   { key: "details", label: "Details", icon: FileText, desc: "The code shoppers enter and the discount it gives." },
   { key: "limits", label: "Limits", icon: CalendarClock, desc: "Usage caps, schedule and whether it's live." },
   { key: "codes", label: "Unique codes", icon: KeySquare, desc: "Single-use codes for one shopper each, exportable as CSV." },
+  { key: "store", label: "Store & messages", icon: Store, desc: "Whether checkout accepts it, and how to put it in a message." },
   { key: "performance", label: "Performance", icon: BarChart3, desc: "Redemptions and the revenue orders with this coupon brought in." },
 ];
 
-const EMPTY_FORM = { code: "", kind: "percent", value: "", minSubtotal: "", usageLimit: "", perCustomerLimit: "", startsAt: "", expiresAt: "", uniqueCodes: false };
+const EMPTY_FORM = { code: "", kind: "percent", value: "", usageLimit: "", expiresAt: "", uniqueCodes: false, pushTo: "" };
+const GEIGER_ONLY = "geiger";
 
 const intOrNull = (v) => (v === "" || v == null ? null : Math.max(0, Math.trunc(Number(v) || 0)));
 const cleanCode = (v) => String(v || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "");
@@ -106,16 +106,12 @@ function downloadCsv(filename, text) {
   URL.revokeObjectURL(url);
 }
 
-// Orders that used a coupon: its own code, or one of its single-use codes (prefix "CODE-").
-function ordersForCoupon(orders, coupon, codeSet) {
-  const code = coupon.code.toUpperCase();
-  return orders.filter((o) => {
-    const used = String(o.couponCode || "").toUpperCase();
-    if (!used) return false;
-    if (used === code) return true;
-    if (codeSet?.has(used)) return true;
-    return coupon.uniqueCodes && used.startsWith(`${code}-`);
-  });
+// Orders that used one of these coupons: by its own code, or by a single-use code (recorded with its order).
+function ordersUsing(orders, coupons, redeemed) {
+  const codes = new Set(coupons.map((c) => c.code.toUpperCase()));
+  const ids = new Set(coupons.map((c) => c.id));
+  const orderIds = new Set(redeemed.filter((r) => ids.has(r.couponId)).map((r) => r.orderId));
+  return orders.filter((o) => orderIds.has(o.id) || codes.has(String(o.couponCode || "").toUpperCase()));
 }
 
 function validValue(kind, value) {
@@ -125,10 +121,14 @@ function validValue(kind, value) {
   return kind !== "percent" || n <= 100;
 }
 
-function CreateCouponDialog({ open, onOpenChange, existingCodes, onCreate }) {
+function CreateCouponDialog({ open, onOpenChange, existingCodes, stores, onCreate }) {
+  const { dateInputToIso } = useCommerceFormat();
   const [form, setForm] = useState(EMPTY_FORM);
   const [pending, setPending] = useState(false);
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+  const usable = couponStores(stores);
+  // Single-use codes don't exist yet at this point, so they are sent from the coupon's own page.
+  const pushTo = form.uniqueCodes || !usable.length ? GEIGER_ONLY : form.pushTo || usable[0].id;
 
   const submit = async () => {
     const code = cleanCode(form.code);
@@ -136,18 +136,18 @@ function CreateCouponDialog({ open, onOpenChange, existingCodes, onCreate }) {
     if (existingCodes.has(code)) return toast.error(`${code} already exists.`);
     if (!validValue(form.kind, form.value)) return toast.error(form.kind === "percent" ? "Use a percentage between 1 and 100." : "Enter the discount amount.");
     setPending(true);
-    const ok = await onCreate({
-      code,
-      kind: form.kind,
-      value: form.kind === "free_shipping" ? 0 : Number(form.value),
-      minSubtotal: Number(form.minSubtotal) || 0,
-      usageLimit: intOrNull(form.usageLimit),
-      perCustomerLimit: intOrNull(form.perCustomerLimit),
-      startsAt: dateInputToIso(form.startsAt),
-      expiresAt: dateInputToIso(form.expiresAt, true),
-      uniqueCodes: form.uniqueCodes,
-      status: "active",
-    });
+    const ok = await onCreate(
+      {
+        code,
+        kind: form.kind,
+        value: form.kind === "free_shipping" ? 0 : Number(form.value),
+        usageLimit: intOrNull(form.usageLimit),
+        expiresAt: dateInputToIso(form.expiresAt, true),
+        uniqueCodes: form.uniqueCodes,
+        status: "active",
+      },
+      pushTo === GEIGER_ONLY ? null : pushTo,
+    );
     setPending(false);
     if (!ok) return;
     setForm(EMPTY_FORM);
@@ -159,7 +159,7 @@ function CreateCouponDialog({ open, onOpenChange, existingCodes, onCreate }) {
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Create coupon</DialogTitle>
-          <DialogDescription>Geiger tracks redemptions from incoming orders. Create the same code in your store so it works at checkout.</DialogDescription>
+          <DialogDescription>A discount code for your messages. Redemptions are counted from the orders your store sends.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
           <Field label={form.uniqueCodes ? "Code prefix" : "Code"} htmlFor="c-code" hint={form.uniqueCodes ? "Single-use codes are generated as PREFIX-XXXXXXXX." : "What shoppers type at checkout."}>
@@ -187,8 +187,23 @@ function CreateCouponDialog({ open, onOpenChange, existingCodes, onCreate }) {
             </Field>
           </div>
           <SettingsList className="border-t border-border pt-4">
-            <SettingRow title="Single-use codes" description="Generate one unique code per shopper instead of a shared code." checked={form.uniqueCodes} onCheckedChange={set("uniqueCodes")} />
+            <SettingRow title="Single-use codes" description="Give every contact their own code instead of one shared code." checked={form.uniqueCodes} onCheckedChange={set("uniqueCodes")} />
           </SettingsList>
+          {form.uniqueCodes ? (
+            <p className="text-xs text-text-secondary">Next you generate the codes, then create them in your store so checkout accepts them.</p>
+          ) : usable.length ? (
+            <Field label="Where it works" hint={pushTo === GEIGER_ONLY ? "Checkout won't accept the code until it also exists in your store." : "Geiger creates the code there as soon as you save."}>
+              <Select value={pushTo} onValueChange={set("pushTo")}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {usable.map((s) => <SelectItem key={s.id} value={s.id}>Create in {s.name}</SelectItem>)}
+                  <SelectItem value={GEIGER_ONLY}>Only in Geiger for now</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+          ) : (
+            <p className="text-xs text-text-secondary">This code will exist only in Geiger. Add the same code in your store so checkout accepts it, or connect a store with its API keys and Geiger can do that.</p>
+          )}
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -201,8 +216,8 @@ function CreateCouponDialog({ open, onOpenChange, existingCodes, onCreate }) {
   );
 }
 
-function CodesSection({ projectId, coupon, canEdit, onEnable, onGenerated }) {
-  const [stats, setStats] = useState(null);
+function CodesSection({ projectId, coupon, stats, canEdit, onEnable, onGenerated }) {
+  const { count, formatDate } = useCommerceFormat();
   const [recent, setRecent] = useState([]);
   const [form, setForm] = useState({ count: "100", prefix: coupon.code, length: "8" });
   const [generating, setGenerating] = useState(false);
@@ -213,10 +228,8 @@ function CodesSection({ projectId, coupon, canEdit, onEnable, onGenerated }) {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([countCouponCodes(projectId, coupon.id), listCouponCodes(projectId, coupon.id, { limit: 20 })]).then(([c, rows]) => {
-      if (!alive) return;
-      setStats(c ?? { total: 0, redeemed: 0 });
-      setRecent(rows ?? []);
+    listCouponCodes(projectId, coupon.id, { limit: 20 }).then((rows) => {
+      if (alive) setRecent(rows ?? []);
     });
     return () => {
       alive = false;
@@ -279,6 +292,7 @@ function CodesSection({ projectId, coupon, canEdit, onEnable, onGenerated }) {
       <SectionCard bare title="Code inventory" description="How many codes exist, how many were used, and a CSV of them all.">
         <SettingsList>
           <SettingRow title="Codes generated" description="Across every batch." control={<ReadOnly>{stats ? count(stats.total) : "—"}</ReadOnly>} />
+          <SettingRow title="Given out" description="Sent to a contact in a message." control={<ReadOnly>{stats ? count(stats.given) : "—"}</ReadOnly>} />
           <SettingRow title="Redeemed" description="Codes used on an incoming order." control={<ReadOnly>{stats ? count(stats.redeemed) : "—"}</ReadOnly>} />
           <SettingRow
             title="Export"
@@ -334,7 +348,7 @@ function CodesSection({ projectId, coupon, canEdit, onEnable, onGenerated }) {
                 <span className="font-mono text-foreground">{c.code}</span>
                 <span className="flex items-center gap-3">
                   <span className="text-xs text-text-tertiary">{c.redeemedAt ? `Redeemed ${formatDate(c.redeemedAt)}` : `Created ${formatDate(c.createdAt)}`}</span>
-                  {c.redeemedAt ? <Badge variant="success">Redeemed</Badge> : <Badge variant="neutral">Available</Badge>}
+                  {c.redeemedAt ? <Badge variant="success">Redeemed</Badge> : c.contactId ? <Badge variant="info">Given out</Badge> : <Badge variant="neutral">Available</Badge>}
                 </span>
               </li>
             ))}
@@ -347,23 +361,11 @@ function CodesSection({ projectId, coupon, canEdit, onEnable, onGenerated }) {
   );
 }
 
-function PerformanceSection({ projectId, coupon, orders, onOpenOrder }) {
-  const [codeSet, setCodeSet] = useState(null);
-
-  useEffect(() => {
-    if (!coupon.uniqueCodes) return;
-    let alive = true;
-    listCouponCodes(projectId, coupon.id).then((rows) => {
-      if (alive) setCodeSet(new Set((rows ?? []).map((r) => r.code.toUpperCase())));
-    });
-    return () => {
-      alive = false;
-    };
-  }, [projectId, coupon.id, coupon.uniqueCodes]);
-
-  const used = useMemo(() => ordersForCoupon(orders, coupon, codeSet), [orders, coupon, codeSet]);
-  const revenue = totalInPrimaryCurrency(used, netRevenue);
-  const discount = totalInPrimaryCurrency(used, (o) => o.discount);
+function PerformanceSection({ coupon, orders, redeemed, onOpenOrder }) {
+  const { count, currency, formatDate, formatDateTime, money, otherTotals } = useCommerceFormat();
+  const used = useMemo(() => ordersUsing(orders, [coupon], redeemed), [orders, coupon, redeemed]);
+  const revenue = totalInPrimaryCurrency(used, netRevenue, { currency });
+  const discount = totalInPrimaryCurrency(used, (o) => o.discount, { currency });
 
   return (
     <div className="space-y-6">
@@ -371,8 +373,8 @@ function PerformanceSection({ projectId, coupon, orders, onOpenOrder }) {
         <SettingsList>
           <SettingRow title="Redemptions" description="Counted as orders arrive from your stores." control={<ReadOnly>{count(coupon.usedCount)}</ReadOnly>} />
           <SettingRow title="Orders with this coupon" description="Orders in Geiger that used it." control={<ReadOnly>{count(used.length)}</ReadOnly>} />
-          <SettingRow title="Revenue" description="Net of refunds." control={<ReadOnly>{money(revenue.total, revenue.currency)}</ReadOnly>} />
-          <SettingRow title="Discount given" description="Total discount on those orders." control={<ReadOnly>{money(discount.total, discount.currency)}</ReadOnly>} />
+          <SettingRow title="Revenue" description={["Net of refunds.", otherTotals(revenue)].filter(Boolean).join(" ")} control={<ReadOnly>{money(revenue.total, revenue.currency)}</ReadOnly>} />
+          <SettingRow title="Discount given" description={["Total discount on those orders.", otherTotals(discount)].filter(Boolean).join(" ")} control={<ReadOnly>{money(discount.total, discount.currency)}</ReadOnly>} />
           <SettingRow title="Last used" control={<ReadOnly>{used[0] ? formatDateTime(used[0].placedAt) : "Never"}</ReadOnly>} />
         </SettingsList>
       </SectionCard>
@@ -401,7 +403,7 @@ function PerformanceSection({ projectId, coupon, orders, onOpenOrder }) {
 }
 
 // Editable slice of a coupon; compared against the row to derive dirty state.
-const toDraft = (c) => ({
+const toDraft = (c, isoToDateInput) => ({
   code: c.code,
   kind: c.kind,
   value: c.kind === "free_shipping" ? "" : String(c.value),
@@ -414,11 +416,13 @@ const toDraft = (c) => ({
   status: c.status,
 });
 
-function CouponEditor({ projectId, record, now, stores, orders, existingCodes, canEdit, onBack, onSave, onDelete, onCodesChanged, onOpenOrder }) {
-  const [draft, setDraft] = useState(() => toDraft(record));
+function CouponEditor({ projectId, record, now, stores, orders, redeemed, codes, existingCodes, canEdit, onBack, onSave, onPush, onRefresh, onDelete, onOpenOrder }) {
+  const { count, couponValue, dateInputToIso, isoToDateInput } = useCommerceFormat();
+  const [draft, setDraft] = useState(() => toDraft(record, isoToDateInput));
   const [saving, setSaving] = useState(false);
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
-  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record));
+  const dirty = JSON.stringify(draft) !== JSON.stringify(toDraft(record, isoToDateInput));
+  const inStore = record.storeSync?.status === "live";
   const freeShipping = draft.kind === "free_shipping";
   const display = couponDisplayStatus(record, now);
   const store = stores.find((s) => s.id === record.storeId);
@@ -442,11 +446,17 @@ function CouponEditor({ projectId, record, now, stores, orders, existingCodes, c
       status: draft.status,
     });
     setSaving(false);
-    if (saved) setDraft(toDraft(saved));
+    if (saved) setDraft(toDraft(saved, isoToDateInput));
+  };
+
+  const push = async (storeId) => {
+    if (dirty) return toast.error("Save your changes first.");
+    return onPush(record, storeId);
   };
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -462,8 +472,9 @@ function CouponEditor({ projectId, record, now, stores, orders, existingCodes, c
       statusMap={COUPON_STATUS_MAP}
       badges={
         <>
-          <Badge variant={COUPON_KIND_MAP[record.kind]?.variant}>{formatCouponValue(record, store?.currency)}</Badge>
+          <Badge variant={COUPON_KIND_MAP[record.kind]?.variant}>{couponValue(record, store?.currency)}</Badge>
           {record.uniqueCodes ? <Badge variant="neutral">Single-use codes</Badge> : null}
+          <Badge variant={inStore ? "neutral" : "warning"}>{inStore ? `In ${record.storeSync.storeName}` : "Only in Geiger"}</Badge>
           <span className="text-xs text-text-tertiary">
             {count(record.usedCount)} {record.usageLimit != null ? `of ${count(record.usageLimit)} ` : ""}redeemed
           </span>
@@ -489,7 +500,7 @@ function CouponEditor({ projectId, record, now, stores, orders, existingCodes, c
           {active === "details" ? (
             <SectionCard bare title="Code & discount" description="What shoppers enter, what it takes off and where it applies.">
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label={record.uniqueCodes ? "Code prefix" : "Code"} htmlFor="ce-code" hint="Create the same code in your store so it works at checkout.">
+                <Field label={record.uniqueCodes ? "Code prefix" : "Code"} htmlFor="ce-code" hint={inStore ? "Saving updates it in your store too." : "Checkout accepts it once it also exists in your store. See Store & messages."}>
                   <Input id="ce-code" value={draft.code} disabled={!canEdit} onChange={(e) => set("code")(cleanCode(e.target.value))} className="font-mono uppercase" />
                 </Field>
                 <Field label="Type">
@@ -503,11 +514,11 @@ function CouponEditor({ projectId, record, now, stores, orders, existingCodes, c
                 <Field label={draft.kind === "percent" ? "Percent off" : "Amount off"} htmlFor="ce-value" hint={freeShipping ? "Not needed for free shipping." : null}>
                   <Input id="ce-value" type="number" min="0" step="0.01" value={freeShipping ? "" : draft.value} disabled={!canEdit || freeShipping} onChange={(e) => set("value")(e.target.value)} />
                 </Field>
-                <Field label="Minimum subtotal" htmlFor="ce-min" hint="Empty = no minimum.">
+                <Field label="Minimum subtotal" htmlFor="ce-min" hint="Checked by your store at checkout. Empty = no minimum.">
                   <Input id="ce-min" type="number" min="0" step="0.01" value={draft.minSubtotal} disabled={!canEdit} onChange={(e) => set("minSubtotal")(e.target.value)} placeholder="None" />
                 </Field>
-                <Field label="Store">
-                  <Select value={draft.storeId} onValueChange={set("storeId")} disabled={!canEdit}>
+                <Field label="Store" hint={record.storeSync ? "Take it out of the store to pick another one." : null}>
+                  <Select value={draft.storeId} onValueChange={set("storeId")} disabled={!canEdit || Boolean(record.storeSync)}>
                     <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value={ALL_STORES}>All stores</SelectItem>
@@ -525,7 +536,7 @@ function CouponEditor({ projectId, record, now, stores, orders, existingCodes, c
                 <Field label="Usage limit" htmlFor="ce-limit" hint="Total redemptions across all shoppers. Empty = unlimited.">
                   <Input id="ce-limit" type="number" min="0" value={draft.usageLimit} disabled={!canEdit} onChange={(e) => set("usageLimit")(e.target.value)} placeholder="Unlimited" />
                 </Field>
-                <Field label="Per shopper" htmlFor="ce-per" hint="Empty = unlimited.">
+                <Field label="Per shopper" htmlFor="ce-per" hint="Checked by your store at checkout. Empty = unlimited.">
                   <Input id="ce-per" type="number" min="0" value={draft.perCustomerLimit} disabled={!canEdit} onChange={(e) => set("perCustomerLimit")(e.target.value)} placeholder="Unlimited" />
                 </Field>
                 <Field label="Starts" htmlFor="ce-start" hint="Empty = live now.">
@@ -538,7 +549,7 @@ function CouponEditor({ projectId, record, now, stores, orders, existingCodes, c
               <SettingsList className="mt-5 border-t border-border pt-4">
                 <SettingRow
                   title="Live"
-                  description="Paused coupons show as paused in Geiger. Pause the code in your store too so checkout rejects it."
+                  description={inStore ? "Pausing stops messages from giving it out and pauses it in your store." : "Pausing stops messages from giving it out. Pause the code in your store too so checkout rejects it."}
                   checked={draft.status === "active"}
                   onCheckedChange={(on) => canEdit && set("status")(on ? "active" : "paused")}
                 />
@@ -550,13 +561,25 @@ function CouponEditor({ projectId, record, now, stores, orders, existingCodes, c
             <CodesSection
               projectId={projectId}
               coupon={record}
+              stats={codes}
               canEdit={canEdit}
-              onEnable={() => onSave(record.id, { uniqueCodes: true }, "Single-use codes turned on.")}
-              onGenerated={() => onCodesChanged(record.id)}
+              onEnable={() =>
+                record.storeSync
+                  ? toast.error("Take the coupon out of the store first, then turn on single-use codes.")
+                  : onSave(record.id, { uniqueCodes: true }, "Single-use codes turned on.")
+              }
+              onGenerated={async () => {
+                await onRefresh(record.id);
+                if (record.storeSync) onPush(record, record.storeSync.storeId);
+              }}
             />
           ) : null}
 
-          {active === "performance" ? <PerformanceSection projectId={projectId} coupon={record} orders={orders} onOpenOrder={onOpenOrder} /> : null}
+          {active === "store" ? (
+            <CouponStoreSection projectId={projectId} coupon={record} stores={stores} codes={codes} canEdit={canEdit} onPush={push} onUnlinked={() => onRefresh(record.id)} />
+          ) : null}
+
+          {active === "performance" ? <PerformanceSection coupon={record} orders={orders} redeemed={redeemed} onOpenOrder={onOpenOrder} /> : null}
         </>
       )}
     </EditorShell>
@@ -566,8 +589,10 @@ function CouponEditor({ projectId, record, now, stores, orders, existingCodes, c
 export function CouponsScreen() {
   const { projectId } = useProject();
   const canEdit = useCan("campaign.commerce.edit");
+  const { count, countStat, couponValue, currency, formatDate, moneyStat, otherTotals, timezone } = useCommerceFormat();
   const [coupons, setCoupons] = useState([]);
   const [orders, setOrders] = useState([]);
+  const [redeemed, setRedeemed] = useState([]);
   const [stores, setStores] = useState([]);
   const [codeCounts, setCodeCounts] = useState({});
   const [now, setNow] = useState(null);
@@ -577,22 +602,33 @@ export function CouponsScreen() {
   const [kindFilter, setKindFilter] = useState("all");
   const [createOpen, setCreateOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const { recordId, openRecord, closeRecord, openRecordInTab } = useWorkspaceUrl();
 
-  const refreshCodeCount = async (couponId) => {
-    const c = await countCouponCodes(projectId, couponId);
-    if (c) setCodeCounts((prev) => ({ ...prev, [couponId]: c }));
-    setCoupons((prev) => prev.map((x) => (x.id === couponId ? { ...x, uniqueCodes: true } : x)));
+  // The coupon as the server has it, after its codes or its place in the store changed.
+  const refreshCoupon = async (couponId) => {
+    const [fresh, codes] = await Promise.all([getCoupon(projectId, couponId), countCouponCodes(projectId, couponId)]);
+    if (codes) setCodeCounts((prev) => ({ ...prev, [couponId]: codes }));
+    if (fresh) setCoupons((prev) => prev.map((c) => (c.id === couponId ? fresh : c)));
+  };
+
+  const pushToStore = async (coupon, storeId, { quiet = false } = {}) => {
+    const res = await pushCouponToStore(projectId, coupon.id, { storeId });
+    if (res.folded) return;
+    await refreshCoupon(coupon.id);
+    if (!res.ok) toast.error(quiet ? `Saved in Geiger, but the store wasn't updated: ${res.error}` : res.error);
+    else if (!quiet) toast.success(coupon.uniqueCodes ? `${count(res.pushed)} codes are in ${res.storeSync.storeName}.` : `${coupon.code} works in ${res.storeSync.storeName}.`);
   };
 
   useEffect(() => {
     if (!projectId) return;
     let alive = true;
-    Promise.all([listCoupons(projectId), listOrders(projectId, { withCoupon: true, limit: 5000 }), listStores(projectId)]).then(async ([rows, orderRows, storeRows]) => {
+    Promise.all([listCoupons(projectId), listOrders(projectId, { withCoupon: true, limit: 50_000 }), listStores(projectId), listRedeemedCodes(projectId)]).then(async ([rows, orderRows, storeRows, usedCodes]) => {
       if (!alive) return;
       const list = rows ?? [];
       setCoupons(list);
       setOrders(orderRows ?? []);
+      setRedeemed(usedCodes ?? []);
       setStores(storeRows ?? []);
       setNow(new Date());
       setLoading(false);
@@ -620,23 +656,23 @@ export function CouponsScreen() {
   const stats = useMemo(() => {
     const live = coupons.filter((c) => couponDisplayStatus(c, now || undefined) === "active").length;
     const redemptions = coupons.reduce((s, c) => s + c.usedCount, 0);
-    const known = orders.filter((o) => coupons.some((c) => ordersForCoupon([o], c).length));
-    const revenue = totalInPrimaryCurrency(known, netRevenue);
-    const discount = totalInPrimaryCurrency(known, (o) => o.discount);
+    const known = ordersUsing(orders, coupons, redeemed);
+    const revenue = totalInPrimaryCurrency(known, netRevenue, { currency });
+    const discount = totalInPrimaryCurrency(known, (o) => o.discount, { currency });
     return [
-      { label: "Coupons", value: count(coupons.length), footer: `${count(live)} live now` },
-      { label: "Redemptions", value: count(redemptions), footer: "From incoming orders" },
-      { label: "Revenue with coupons", value: moneyShort(revenue.total, revenue.currency), footer: `${count(known.length)} orders · net of refunds` },
-      { label: "Discount given", value: moneyShort(discount.total, discount.currency) },
+      { label: "Coupons", value: countStat(coupons.length), footer: `${count(live)} live now` },
+      { label: "Redemptions", value: countStat(redemptions), footer: "From incoming orders" },
+      { label: "Revenue with coupons", value: moneyStat(revenue.total, revenue.currency), footer: otherTotals(revenue) || `${count(known.length)} orders · net of refunds` },
+      { label: "Discount given", value: moneyStat(discount.total, discount.currency), footer: otherTotals(discount) || undefined },
     ];
-  }, [coupons, orders, now]);
+  }, [coupons, orders, redeemed, now, currency, count, countStat, moneyStat, otherTotals]);
 
   const pager = usePagination(filtered, { resetKey: `${query}|${statusFilter}|${kindFilter}` });
 
-  const handleCreate = async (input) => {
+  const handleCreate = async (input, pushTo = null) => {
     const id = crypto.randomUUID();
     const user = await getUser();
-    setCoupons((p) => [{ id, projectId, usedCount: 0, storeId: null, ...input }, ...p]);
+    setCoupons((p) => [{ id, projectId, usedCount: 0, storeId: null, minSubtotal: 0, ...input }, ...p]);
     const created = await createCoupon(projectId, { ...input, id, createdBy: user?.id ?? null });
     if (!created) {
       setCoupons((p) => p.filter((c) => c.id !== id));
@@ -644,8 +680,9 @@ export function CouponsScreen() {
       return null;
     }
     setCoupons((p) => p.map((c) => (c.id === id ? created : c)));
-    toast.success(`${created.code} created.`);
     openRecord(id);
+    if (pushTo) pushToStore(created, pushTo);
+    else toast.success(`${created.code} created in Geiger.`);
     return created;
   };
 
@@ -660,6 +697,7 @@ export function CouponsScreen() {
     }
     setCoupons((p) => p.map((c) => (c.id === id ? saved : c)));
     toast.success(message);
+    if (saved.storeSync) pushToStore(saved, saved.storeSync.storeId, { quiet: true });
     return saved;
   };
 
@@ -697,15 +735,26 @@ export function CouponsScreen() {
   };
 
   const handleDelete = async (c) => {
+    if (c.storeSync) {
+      setDeleting(true);
+      const res = await removeCouponFromStore(projectId, c);
+      setDeleting(false);
+      if (!res.ok) return toast.error(`Nothing was deleted. ${res.error}`);
+      if (res.warning) toast.warning(res.warning);
+    }
     setDeleteTarget(null);
     setCoupons((p) => p.filter((x) => x.id !== c.id));
-    if (String(c.id) === recordId) closeRecord();
+    if (String(c.id) === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (await softDeleteCoupon(c.id)) {
       toast.success(`Deleted ${c.code}.`);
     } else {
       setCoupons((p) => [c, ...p]);
       toast.error(`Couldn't delete ${c.code}.`);
     }
+    return undefined;
   };
 
   const deleteDialog = (
@@ -715,11 +764,13 @@ export function CouponsScreen() {
       title="Delete coupon"
       description={
         <>
-          Delete <span className="font-mono font-medium text-foreground">{deleteTarget?.code}</span>? Geiger stops counting its redemptions. Remove it from your store too so checkout rejects it.
+          Delete <span className="font-mono font-medium text-foreground">{deleteTarget?.code}</span>? Geiger stops counting its redemptions and messages can&apos;t give it out any more.{" "}
+          {deleteTarget?.storeSync ? `It is also taken out of ${deleteTarget.storeSync.storeName}.` : "If you made the same code in your store, delete it there too."}
         </>
       }
       confirmLabel="Delete"
       icon={Trash2}
+      pending={deleting}
       onConfirm={() => handleDelete(deleteTarget)}
     />
   );
@@ -729,18 +780,22 @@ export function CouponsScreen() {
     return (
       <>
         <CouponEditor
-          key={open.id}
+          // Dates are drafted in the workspace's zone, so start over when the settings arrive.
+          key={`${open.id}:${timezone}`}
           projectId={projectId}
           record={open}
           now={now || undefined}
           stores={stores}
           orders={orders}
+          redeemed={redeemed}
+          codes={codeCounts[open.id] || null}
           existingCodes={existingCodes}
           canEdit={canEdit}
           onBack={closeRecord}
           onSave={handleSave}
+          onPush={pushToStore}
+          onRefresh={refreshCoupon}
           onDelete={setDeleteTarget}
-          onCodesChanged={refreshCodeCount}
           onOpenOrder={(id) => openRecordInTab(id, "Orders")}
         />
         {deleteDialog}
@@ -772,7 +827,13 @@ export function CouponsScreen() {
       ),
     },
     { key: "type", header: "Type", render: (c) => <Badge variant={COUPON_KIND_MAP[c.kind]?.variant}>{COUPON_KIND_MAP[c.kind]?.label}</Badge> },
-    { key: "value", header: "Value", className: "whitespace-nowrap tabular-nums text-muted-foreground", render: (c) => formatCouponValue(c, stores.find((s) => s.id === c.storeId)?.currency) },
+    { key: "value", header: "Value", className: "whitespace-nowrap tabular-nums text-muted-foreground", render: (c) => couponValue(c, stores.find((s) => s.id === c.storeId)?.currency) },
+    {
+      key: "store",
+      header: "Works in",
+      className: "whitespace-nowrap",
+      render: (c) => (c.storeSync?.status === "live" ? <span className="text-muted-foreground">{c.storeSync.storeName}</span> : <span className="text-xs text-text-tertiary">Only in Geiger</span>),
+    },
     {
       key: "usage",
       header: "Usage",
@@ -868,7 +929,7 @@ export function CouponsScreen() {
         </div>
       )}
 
-      <CreateCouponDialog open={createOpen} onOpenChange={setCreateOpen} existingCodes={existingCodes} onCreate={handleCreate} />
+      <CreateCouponDialog open={createOpen} onOpenChange={setCreateOpen} existingCodes={existingCodes} stores={stores} onCreate={handleCreate} />
       {deleteDialog}
     </MainScreenWrapper>
   );

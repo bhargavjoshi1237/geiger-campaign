@@ -16,11 +16,11 @@ import {
 } from "@geiger/ui";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { byRecipientDomain, cohortRateSeries, deliveriesInWindow, groupBy, summarize } from "@/lib/reporting/aggregate";
-import { formatNumber, formatPercent } from "@/lib/reporting/format";
 import { channelLabel } from "@/lib/reporting/query";
 import { DEFAULT_RANGE, rangeLabel, resolveRange } from "@/lib/reporting/ranges";
 import { exportCsv } from "./report_export";
 import { ExportButton, RangeSelect, ReportFailed, ReportLoading, TrendChart, TruncatedNote, deltaStat } from "./report_ui";
+import { useReportFormat } from "./use_report_format";
 import { useReportSources } from "./use_report_sources";
 
 // Industry guardrails: mailbox providers start filtering above these.
@@ -55,31 +55,32 @@ function health(row) {
 }
 
 function RateCell({ value, limit }) {
+  const { percent } = useReportFormat();
   const over = limit != null && (value ?? 0) > limit;
   const near = limit != null && !over && (value ?? 0) > limit / 2;
   return (
     <span className={cn("tabular-nums", over ? "font-medium text-red-600 dark:text-red-400" : near ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")}>
-      {formatPercent(value)}
+      {percent(value)}
     </span>
   );
 }
 
-const rateColumns = [
-  { key: "sends", header: "Sent", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => formatNumber(r.sends) },
-  { key: "deliveryRate", header: "Delivered", align: "right", className: "tabular-nums text-foreground", render: (r) => formatPercent(r.deliveryRate) },
+const rateColumns = ({ number, percent }) => [
+  { key: "sends", header: "Sent", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => number(r.sends) },
+  { key: "deliveryRate", header: "Delivered", align: "right", className: "tabular-nums text-foreground", render: (r) => percent(r.deliveryRate) },
   { key: "bounceRate", header: "Bounce", align: "right", render: (r) => <RateCell value={r.bounceRate} limit={BOUNCE_LIMIT} /> },
   { key: "complaintRate", header: "Complaint", align: "right", render: (r) => <RateCell value={r.complaintRate} limit={COMPLAINT_LIMIT} /> },
   { key: "unsubscribeRate", header: "Unsubscribe", align: "right", render: (r) => <RateCell value={r.unsubscribeRate} /> },
   { key: "status", header: "Status", render: (r) => <Badge variant={HEALTH[health(r)].variant}>{HEALTH[health(r)].label}</Badge> },
 ];
 
-const domainColumns = [
+const domainColumns = (fmt) => [
   { key: "domain", header: "Recipient domain", className: "font-mono text-xs text-foreground", render: (r) => r.domain },
   { key: "provider", header: "Provider", className: "text-muted-foreground", render: (r) => r.provider },
-  ...rateColumns,
+  ...rateColumns(fmt),
 ];
 
-const campaignColumns = [
+const campaignColumns = (fmt) => [
   {
     key: "name",
     header: "Campaign",
@@ -90,10 +91,11 @@ const campaignColumns = [
       </div>
     ),
   },
-  ...rateColumns,
+  ...rateColumns(fmt),
 ];
 
 export function DeliverabilityReportsScreen() {
+  const fmt = useReportFormat();
   const [range, setRange] = useState(DEFAULT_RANGE);
   const [channel, setChannel] = useState("email");
   const [trend, setTrend] = useState("bounceRate");
@@ -101,7 +103,7 @@ export function DeliverabilityReportsScreen() {
 
   const model = useMemo(() => {
     if (!sources || !loadedAt) return null;
-    const r = resolveRange(range, loadedAt);
+    const r = resolveRange(range, loadedAt, sources.general);
     const scope = channel === "all" ? {} : { channels: [channel] };
     const inRange = deliveriesInWindow(sources.deliveries, r.start, r.end, scope);
     const now = summarize(inRange);
@@ -118,26 +120,26 @@ export function DeliverabilityReportsScreen() {
 
     const warnings = [];
     if (now.sends >= MIN_VOLUME && (now.bounceRate ?? 0) > BOUNCE_LIMIT) {
-      warnings.push(`Bounce rate is ${formatPercent(now.bounceRate)} — above the 2% limit. Clean the lists with the most hard bounces and verify new addresses before sending.`);
+      warnings.push(`Bounce rate is ${fmt.percent(now.bounceRate)} — above the ${fmt.percent(BOUNCE_LIMIT, 0)} limit. Clean the lists with the most hard bounces and verify new addresses before sending.`);
     }
     if (now.delivered >= MIN_VOLUME && (now.complaintRate ?? 0) > COMPLAINT_LIMIT) {
-      warnings.push(`Complaint rate is ${formatPercent(now.complaintRate)} — above the 0.1% limit Gmail and Yahoo enforce. Send less often to unengaged contacts and make unsubscribing obvious.`);
+      warnings.push(`Complaint rate is ${fmt.percent(now.complaintRate)} — above the ${fmt.percent(COMPLAINT_LIMIT, 1)} limit Gmail and Yahoo enforce. Send less often to unengaged contacts and make unsubscribing obvious.`);
     }
     return {
       now,
       warnings,
       stats: [
-        deltaStat({ label: "Delivery rate", value: now.deliveryRate, previous: prev.deliveryRate, format: "percent", rate: true, range }),
-        deltaStat({ label: "Bounce rate", value: now.bounceRate, previous: prev.bounceRate, format: "percent", rate: true, inverse: true, range }),
-        deltaStat({ label: "Complaint rate", value: now.complaintRate, previous: prev.complaintRate, format: "percent", rate: true, inverse: true, range }),
-        deltaStat({ label: "Unsubscribe rate", value: now.unsubscribeRate, previous: prev.unsubscribeRate, format: "percent", rate: true, inverse: true, range }),
+        deltaStat({ fmt, label: "Delivery rate", value: now.deliveryRate, previous: prev.deliveryRate, format: "percent", rate: true, range }),
+        deltaStat({ fmt, label: "Bounce rate", value: now.bounceRate, previous: prev.bounceRate, format: "percent", rate: true, inverse: true, range }),
+        deltaStat({ fmt, label: "Complaint rate", value: now.complaintRate, previous: prev.complaintRate, format: "percent", rate: true, inverse: true, range }),
+        deltaStat({ fmt, label: "Unsubscribe rate", value: now.unsubscribeRate, previous: prev.unsubscribeRate, format: "percent", rate: true, inverse: true, range }),
       ],
       series: cohortRateSeries(deliveriesInWindow(sources.deliveries, r.start, r.end, scope), r),
       domains: byRecipientDomain(inRange).slice(0, 25),
       campaigns,
       failed: now.failed,
     };
-  }, [sources, loadedAt, range, channel]);
+  }, [sources, loadedAt, range, channel, fmt]);
 
   const trendMeta = TREND_METRICS.find((m) => m.value === trend);
 
@@ -146,10 +148,10 @@ export function DeliverabilityReportsScreen() {
       "deliverability-by-domain.csv",
       model.domains.map((d) => ({
         ...d,
-        deliveryRate: formatPercent(d.deliveryRate),
-        bounceRate: formatPercent(d.bounceRate),
-        complaintRate: formatPercent(d.complaintRate),
-        unsubscribeRate: formatPercent(d.unsubscribeRate),
+        deliveryRate: fmt.percent(d.deliveryRate),
+        bounceRate: fmt.percent(d.bounceRate),
+        complaintRate: fmt.percent(d.complaintRate),
+        unsubscribeRate: fmt.percent(d.unsubscribeRate),
         status: HEALTH[health(d)].label,
       })),
       [
@@ -207,7 +209,7 @@ export function DeliverabilityReportsScreen() {
             <>
               <SectionCard
                 title="Rates over time"
-                description={`${trendMeta.label} rate of messages sent in each period${trendMeta.limit ? `; dashed line marks the ${formatPercent(trendMeta.limit)} limit` : ""}.`}
+                description={`${trendMeta.label} rate of messages sent in each period${trendMeta.limit ? `; dashed line marks the ${fmt.percent(trendMeta.limit)} limit` : ""}.`}
                 action={<SegmentedTabs tabs={TREND_METRICS.map((m) => ({ label: m.label, value: m.value }))} value={trend} onChange={setTrend} buttonClassName="h-7 px-2.5 text-xs" />}
                 bodyPadding={false}
               >
@@ -217,7 +219,7 @@ export function DeliverabilityReportsScreen() {
                     series={[{ key: trend, label: `${trendMeta.label} rate` }]}
                     format="percent"
                     height={260}
-                    references={trendMeta.limit ? [{ value: trendMeta.limit, label: `${formatPercent(trendMeta.limit)} limit` }] : []}
+                    references={trendMeta.limit ? [{ value: trendMeta.limit, label: `${fmt.percent(trendMeta.limit)} limit` }] : []}
                     emptyMessage={`No ${trendMeta.label.toLowerCase()}s in this period.`}
                   />
                 </div>
@@ -225,7 +227,7 @@ export function DeliverabilityReportsScreen() {
 
               <SectionCard bare title="By recipient domain" description="Email outcomes by the domain of the recipient address, busiest first.">
                 <DataTable
-                  columns={domainColumns}
+                  columns={domainColumns(fmt)}
                   data={model.domains}
                   getRowKey={(d) => d.domain}
                   empty={<div className="rounded-xl border border-border bg-surface-subtle"><EmptyState title="No email in this period" description="Domain breakdowns cover email only." /></div>}
@@ -234,7 +236,7 @@ export function DeliverabilityReportsScreen() {
 
               <SectionCard bare title="Campaigns to review" description="Campaigns sent in this period with the highest bounce and complaint rates.">
                 <DataTable
-                  columns={campaignColumns}
+                  columns={campaignColumns(fmt)}
                   data={model.campaigns}
                   getRowKey={(c) => c.id}
                   empty={<div className="rounded-xl border border-border bg-surface-subtle"><EmptyState title="No campaign sends in this period" description="Automation and transactional messages are included in the totals above." /></div>}

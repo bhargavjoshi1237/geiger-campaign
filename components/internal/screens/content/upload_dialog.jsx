@@ -17,6 +17,7 @@ import {
 } from "@geiger/ui";
 import { uploadAsset } from "@/lib/supabase/assets";
 import { getUser } from "@/lib/supabase/user";
+import { readableImage, unreadableMessage } from "@/lib/content/compress";
 import { MAX_UPLOAD_BYTES, formatBytes, parseTags } from "@/lib/content/files";
 
 // Multi-file upload into Storage + campaign.assets, shared by the Asset Library and Files screens.
@@ -52,13 +53,14 @@ export function UploadDialog({ open, onOpenChange, projectId, onUploaded, title,
     onOpenChange(next);
   };
 
-  const add = (list) => {
+  const add = async (list) => {
     const files = Array.from(list || []);
     const rejected = [];
     const next = [];
     for (const file of files) {
       if (!accepts(file, accept)) rejected.push(`"${file.name}" isn't ${acceptLabel}.`);
       else if (file.size > MAX_UPLOAD_BYTES) rejected.push(`"${file.name}" is over the 25 MB limit.`);
+      else if (accept && file.type.startsWith("image/") && !(await readableImage(file))) rejected.push(unreadableMessage(file));
       else next.push({ key: `${file.name}-${file.size}-${file.lastModified}`, file, status: "pending" });
     }
     if (rejected.length) toast.error(rejected[0]);
@@ -138,7 +140,7 @@ export function UploadDialog({ open, onOpenChange, projectId, onUploaded, title,
           >
             <UploadCloud className="h-6 w-6 text-text-secondary" aria-hidden="true" />
             <p className="text-sm text-muted-foreground">Drop files here or click to browse</p>
-            <p className="text-xs text-text-secondary">Up to 25 MB each. Images are optimised to under 500 KB.</p>
+            <p className="text-xs text-text-secondary">Up to 25 MB each. Images are optimized to under 500 KB.</p>
           </button>
 
           {items.length ? (

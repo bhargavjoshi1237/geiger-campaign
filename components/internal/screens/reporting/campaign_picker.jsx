@@ -3,8 +3,8 @@
 import React, { useMemo, useState } from "react";
 import { ChevronDown, X } from "lucide-react";
 import { Badge, Button, Checkbox, Input, Popover, PopoverContent, PopoverTrigger, cn } from "@geiger/ui";
-import { formatDate } from "@/lib/reporting/format";
 import { channelLabel } from "@/lib/reporting/query";
+import { useReportFormat } from "./use_report_format";
 
 // Compact multi-select for short option lists (channels, lists): [{ value, label }].
 export function OptionPicker({ label, allLabel, options, value, onChange, id, disabled = false }) {
@@ -42,6 +42,7 @@ export function OptionPicker({ label, allLabel, options, value, onChange, id, di
 
 // Multi-select of campaigns with search, capped at `max`; selected ones show as removable chips.
 export function CampaignPicker({ campaigns, value, onChange, max = 4, label = "Campaigns", placeholder = "Choose campaigns", disabled = false }) {
+  const { date } = useReportFormat();
   const [query, setQuery] = useState("");
   const selected = useMemo(() => new Set(value), [value]);
   const visible = useMemo(() => {
@@ -85,7 +86,7 @@ export function CampaignPicker({ campaigns, value, onChange, max = 4, label = "C
                     <span className="min-w-0">
                       <span className="block truncate font-medium text-foreground">{c.name}</span>
                       <span className="block truncate text-xs text-text-secondary">
-                        {channelLabel(c.channel)} · {c.sentAt ? `sent ${formatDate(c.sentAt)}` : c.status}
+                        {channelLabel(c.channel)} · {c.sentAt ? `sent ${date(c.sentAt)}` : c.status}
                       </span>
                     </span>
                   </label>

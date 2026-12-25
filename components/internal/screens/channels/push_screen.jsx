@@ -2,16 +2,16 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Globe, BellRing, Trash2, Loader2, RefreshCw, Unplug, PlugZap, Smartphone, Send } from "lucide-react";
+import { Globe, BellRing, KeyRound, Trash2, Loader2, RefreshCw, Unplug, PlugZap, Smartphone, Send } from "lucide-react";
 import { MainScreenWrapper } from "@/components/internal/shared/screen_wrappers";
 import { ListPagination, usePagination } from "@/components/internal/shared/pagination";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useCan } from "@/context/rbac-context";
 import { apiDelete, apiPost } from "@/lib/api/client";
-import { listContacts } from "@/lib/supabase/contacts";
+import { listContactsByIds } from "@/lib/supabase/contacts";
 import { listDeliveries } from "@/lib/supabase/deliveries";
 import { mergeConnectionMeta, normalizeConnection } from "@/lib/supabase/channel_connections";
-import { listPushSubscriptions, softDeletePushSubscription } from "@/lib/supabase/push_subscriptions";
+import { countPushSubscriptions, listPushSubscriptions, softDeletePushSubscription } from "@/lib/supabase/push_subscriptions";
 import { channelSettings } from "@/lib/channels/policy";
 import {
   Button,
@@ -48,18 +48,24 @@ import {
   DeleteConfirmDialog,
   DeliveryRulesFields,
   DisconnectDialog,
+  IDENTITY_SNIPPET,
+  IdentitySecretDialog,
   ListEmptyState,
   NotConnectedCard,
   OUTLINE_BUTTON,
+  PublicKeyNotice,
   RecentDeliveries,
+  RotateSecretDialog,
   SaveChangesButton,
   SectionLoading,
   formatRelative,
   useChannelConnection,
   useChannelStatus,
   useNow,
+  usePublicKey,
   useSettingsDraft,
 } from "./channels_kit";
+import { shown } from "@/lib/settings/current_locale";
 
 // Web push straight to browser push services (VAPID + RFC 8291 encryption, no third-party service).
 // Native iOS/Android push (APNs/FCM) isn't implemented, and the screen says so instead of pretending.
@@ -175,7 +181,13 @@ self.addEventListener("push", (event) => {
     body: JSON.stringify({ token: data.track.token, event: kind }),
   });
   event.waitUntil(Promise.all([
-    self.registration.showNotification(data.title || "", { body: data.body, icon: data.icon || undefined, tag: data.tag || undefined, data }),
+    self.registration.showNotification(data.title || "", {
+      body: data.body,
+      icon: data.icon || undefined,
+      image: data.image || undefined,
+      tag: data.tag || undefined,
+      data,
+    }),
     beacon("shown"),
   ]));
 });
@@ -193,29 +205,40 @@ self.addEventListener("notificationclick", (event) => {
   ]));
 });`;
 
-const subscribeSnippet = (urls) => `// After the visitor opts in (call from a click handler)
-const KEY = "gcp_…"; // your Geiger public key
+const subscribeSnippet = (urls, key) => `// Call this from a click, such as an "Allow notifications" button
+const KEY = "${key || "YOUR_PUBLIC_KEY"}";
 const registration = await navigator.serviceWorker.register("/sw.js");
-const config = await fetch("${urls?.pushConfig || "/api/public/push/config"}?key=" + KEY).then((r) => r.json());
+const config = await fetch("${urls.pushConfig}?key=" + KEY).then((r) => r.json());
 const subscription = await registration.pushManager.subscribe({
   userVisibleOnly: true,
   applicationServerKey: config.vapidPublicKey,
 });
-await fetch("${urls?.pushSubscribe || "/api/public/push/subscribe"}", {
+await fetch("${urls.pushSubscribe}", {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({
     key: KEY,
     subscription: subscription.toJSON(),
-    // Optional: link to a contact with the same user hash the in-app SDK uses.
-    user: "ava@example.com",
-    hash: USER_HASH_FROM_YOUR_SERVER,
+    // For signed-in users, from your server. Leave both out for anonymous visitors.
+    user: "USER",
+    hash: "USER_HASH",
   }),
 });`;
+
+// The latest subscriptions, the contacts behind them and the exact totals.
+async function loadSubscriptions(projectId) {
+  const [subscriptions, totals] = await Promise.all([listPushSubscriptions(projectId), countPushSubscriptions(projectId)]);
+  const contacts = await listContactsByIds(projectId, (subscriptions || []).map((s) => s.contactId));
+  return { subscriptions, totals, contacts: contacts ?? [] };
+}
 
 export function PushScreen() {
   const { projectId, connection, setConnection, loading } = useChannelConnection("push");
   const { status } = useChannelStatus();
+  const publicKey = usePublicKey();
+  const [totals, setTotals] = useState(null);
+  const [issuedSecret, setIssuedSecret] = useState(null);
+  const [rotateOpen, setRotateOpen] = useState(false);
   const canManage = useCan(CHANNEL_MANAGE);
   const now = useNow();
   const [subscriptions, setSubscriptions] = useState([]);
@@ -234,13 +257,13 @@ export function PushScreen() {
     if (!projectId) return undefined;
     let alive = true;
     Promise.all([
-      listPushSubscriptions(projectId),
-      listContacts(projectId, { limit: 2000 }),
+      loadSubscriptions(projectId),
       listDeliveries(projectId, { channel: "push", since: new Date(now - 30 * 86_400_000).toISOString(), limit: 5000 }),
-    ]).then(([subs, people, deliveries]) => {
+    ]).then(([out, deliveries]) => {
       if (!alive) return;
-      setSubscriptions(subs ?? []);
-      setContacts(people ?? []);
+      setSubscriptions(out.subscriptions ?? []);
+      setTotals(out.totals);
+      setContacts(out.contacts);
       setRecent(deliveries ?? []);
       setSubsLoading(false);
     });
@@ -268,16 +291,24 @@ export function PushScreen() {
   const pager = usePagination(filtered, { resetKey: `${query}|${statusFilter}` });
 
   const stats = useMemo(() => {
-    const active = subscriptions.filter((s) => s.status === "active");
+    const show = (n) => (totals ? shown().number(n) : "—");
     const sent = recent.filter((d) => ["sent", "delivered", "clicked"].includes(d.status)).length;
     const clicked = recent.filter((d) => d.status === "clicked").length;
     return [
-      { label: "Active subscriptions", value: active.length.toLocaleString("en-US"), footer: "browsers that can receive push" },
-      { label: "Linked to contacts", value: active.filter((s) => s.contactId).length.toLocaleString("en-US"), footer: "identified with a user hash" },
-      { label: "Sent", value: sent.toLocaleString("en-US"), footer: "last 30 days" },
-      { label: "Clicked", value: clicked.toLocaleString("en-US"), footer: sent ? `${Math.round((clicked / sent) * 100)}% of sent` : "no sends yet" },
+      { label: "Active subscriptions", value: show(totals?.active), footer: "browsers that can receive push" },
+      { label: "Linked to contacts", value: show(totals?.linked), footer: "signed-in users campaigns can reach" },
+      { label: "Sent", value: shown().number(sent), footer: "last 30 days" },
+      { label: "Clicked", value: shown().number(clicked), footer: sent ? `${Math.round((clicked / sent) * 100)}% of sent` : "no sends yet" },
     ];
-  }, [subscriptions, recent]);
+  }, [totals, recent]);
+
+  const reloadSubscriptions = async () => {
+    const out = await loadSubscriptions(projectId);
+    if (!out.subscriptions) return;
+    setSubscriptions(out.subscriptions);
+    setTotals(out.totals);
+    setContacts(out.contacts);
+  };
 
   const setup = async (subject) => {
     const res = await apiPost(`/api/projects/${projectId}/channels/connect`, { channel: "push", subject });
@@ -286,8 +317,20 @@ export function PushScreen() {
       return false;
     }
     setConnection(normalizeConnection(res.data.connection));
-    toast.success("Web push is ready — add the snippets to your site.");
+    if (res.data.issuedSecret) setIssuedSecret(res.data.issuedSecret);
+    toast.success("Web push is ready. Add the snippets below to your website.");
     return true;
+  };
+
+  const rotateSecret = async () => {
+    setPending("rotate");
+    const res = await apiPost(`/api/projects/${projectId}/channels/connect`, { channel: "push", rotate: true });
+    setPending(null);
+    if (!res.ok) return toast.error(res.error);
+    setConnection(normalizeConnection(res.data.connection));
+    setRotateOpen(false);
+    setIssuedSecret(res.data.issuedSecret || null);
+    return toast.success("New secret created. Put it on your server now.");
   };
 
   const recheck = async () => {
@@ -317,8 +360,7 @@ export function PushScreen() {
     }
     if (res.data.status === "sent") toast.success("Test notification sent.");
     else toast.error(res.data.error || "The notification wasn't sent.");
-    const fresh = await listPushSubscriptions(projectId);
-    if (fresh) setSubscriptions(fresh);
+    await reloadSubscriptions();
     return res.data.status === "sent";
   };
 
@@ -332,6 +374,7 @@ export function PushScreen() {
       return;
     }
     toast.success("Subscription removed.");
+    reloadSubscriptions();
   };
 
   const draft = useSettingsDraft(
@@ -390,12 +433,15 @@ export function PushScreen() {
   const dialogs = (
     <>
       <SetupDialog open={setupOpen} onOpenChange={setSetupOpen} onSetup={setup} />
+      <IdentitySecretDialog secret={issuedSecret} onClose={() => setIssuedSecret(null)} />
+      <RotateSecretDialog open={rotateOpen} onOpenChange={setRotateOpen} pending={pending === "rotate"} onConfirm={rotateSecret} />
       <TestPushDialog key={testTarget ? testTarget.id || "any" : "closed"} target={testTarget} subscriptions={rows} onOpenChange={(o) => !o && setTestTarget(null)} onSend={sendTest} />
       <DisconnectDialog
         open={disconnectOpen}
         onOpenChange={setDisconnectOpen}
         name="web push"
-        consequence="The VAPID keys are deleted, so every existing browser subscription stops working and visitors must subscribe again."
+        consequence="Campaigns and automations stop sending push notifications."
+        credentials="Your keys are kept, so visitors who already subscribed still are when you turn it back on."
         pending={pending === "disconnect"}
         onConfirm={disconnect}
       />
@@ -492,7 +538,7 @@ export function PushScreen() {
         title="Web push keys"
         action={
           canManage ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <Button variant="outline" size="sm" className={OUTLINE_BUTTON} disabled={pending === "verify"} onClick={recheck}>
                 {pending === "verify" ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Re-check
               </Button>
@@ -503,7 +549,7 @@ export function PushScreen() {
           ) : null
         }
       >
-        <div className="grid gap-4 md:grid-cols-[1fr_auto] md:items-end">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
           <CopyField label="VAPID public key" value={connection.config?.vapidPublicKey} hint="Public by design — the private key never leaves the server." />
           <div className="flex items-center gap-2 pb-5">
             <StatusPill status={connection.status} map={CONNECTION_STATUS_MAP} />
@@ -580,10 +626,38 @@ export function PushScreen() {
         </div>
       </div>
 
-      <SectionCard bare title="Add web push to your site" description="Two pieces: a service worker that shows notifications, and the subscribe call after the visitor opts in.">
-        <div className="grid gap-4 xl:grid-cols-2">
-          <CodeBlock label="service worker">{SERVICE_WORKER}</CodeBlock>
-          <CodeBlock label="subscribe snippet">{subscribeSnippet(status?.urls)}</CodeBlock>
+      <SectionCard
+        bare
+        title="Add web push to your site"
+        description="A service worker that shows the notifications, and a subscribe call for when the visitor says yes."
+        action={
+          canManage ? (
+            <Button variant="outline" size="sm" className={OUTLINE_BUTTON} disabled={pending === "rotate"} onClick={() => setRotateOpen(true)}>
+              <KeyRound className="h-4 w-4" /> New secret
+            </Button>
+          ) : null
+        }
+      >
+        <div className="grid gap-4">
+          <PublicKeyNotice publicKey={publicKey} />
+          <div className="grid items-start gap-4 xl:grid-cols-2">
+            <div className="min-w-0 space-y-2">
+              <p className="text-sm text-text-secondary">1. Save this as sw.js at the root of your website.</p>
+              <CodeBlock label="service worker">{SERVICE_WORKER}</CodeBlock>
+            </div>
+            <div className="min-w-0 space-y-2">
+              <p className="text-sm text-text-secondary">2. Ask the visitor, then subscribe them.</p>
+              {status?.urls ? (
+                <CodeBlock label="subscribe snippet">{subscribeSnippet(status.urls, publicKey.key)}</CodeBlock>
+              ) : (
+                <p className="text-sm text-text-secondary">Couldn&apos;t load the snippet. Refresh the page to try again.</p>
+              )}
+              <p className="pt-2 text-sm text-text-secondary">
+                3. Campaigns only reach subscriptions linked to a contact. For signed-in users, make the hash on your server with your identity secret. In-app messages can use the same hash.
+              </p>
+              <CodeBlock label="server snippet">{IDENTITY_SNIPPET}</CodeBlock>
+            </div>
+          </div>
         </div>
       </SectionCard>
 

@@ -36,6 +36,7 @@ import {
   Toolbar,
 } from "@geiger/ui";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { apiPost } from "@/lib/api/client";
 import { getUser } from "@/lib/supabase/user";
 import { listConnections } from "@/lib/supabase/channel_connections";
@@ -60,6 +61,7 @@ import {
   useNow,
 } from "./ads_kit";
 import { CTWA_STATUS_MAP, formatDateTime, formatMoney, formatNumber, timeAgo } from "./constants";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const NAV = [
   { key: "setup", label: "Setup", icon: Settings2, desc: "Ad account, page, destination and objective." },
@@ -188,6 +190,7 @@ function CtwaEditor({ ad, accounts, creatives, connections, flows, canManage, bu
 
   const save = async () => {
     const saved = await onSave(ad.id, { ...fromDraft(draft), currency });
+    if (saved) setDraft(toDraft(saved));
     return saved;
   };
 
@@ -205,6 +208,7 @@ function CtwaEditor({ ad, accounts, creatives, connections, flows, canManage, bu
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -484,7 +488,7 @@ export function ClickToMessageScreen() {
       { label: "Click-to-Message ads", value: formatNumber(ads.length), footer: `${ads.filter((a) => a.status === "active").length} active · ${ads.filter((a) => a.status === "draft").length} drafts` },
       { label: "Threads opened", value: formatNumber(threads), footer: "From ad referrals · 30 days" },
       { label: "Conversations started", value: formatNumber(conversations), footer: synced ? `Meta insights · ${timeAgo(synced, now)}` : "Reported by Meta" },
-      { label: "Cost per conversation", value: conversations && currency ? formatMoney(spend / conversations, currency) : "—", footer: currencies.size > 1 ? "Mixed currencies" : spend && currency ? `${formatMoney(spend, currency)} spent` : "No spend yet" },
+      { label: "Cost per conversation", value: conversations && currency ? statValue(formatMoney(spend / conversations, currency)) : "—", footer: currencies.size > 1 ? "Mixed currencies" : spend && currency ? `${formatMoney(spend, currency)} spent` : "No spend yet" },
     ];
   }, [ads, now]);
 
@@ -580,7 +584,10 @@ export function ClickToMessageScreen() {
   const handleDelete = async (ad) => {
     setDeleteTarget(null);
     setAds((prev) => prev.filter((a) => a.id !== ad.id));
-    if (ad.id === recordId) closeRecord();
+    if (ad.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteCtwaAd(ad.id);
     if (!ok) {
       setAds((prev) => [ad, ...prev]);

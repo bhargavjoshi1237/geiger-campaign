@@ -8,13 +8,17 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useRbac } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
+import { LIST_LIMIT } from "@/components/internal/screens/commerce/constants";
 import {
+  contactHasRecord,
   contactIdsByEmail,
   createObjectRecord,
   createObjectType,
+  getObjectType,
   importObjectRecords,
   listObjectRecords,
   listObjectTypes,
@@ -23,12 +27,16 @@ import {
   updateObjectRecord,
   updateObjectType,
 } from "@/lib/supabase/custom_objects";
-import { formatValue, recordLabel, sanitizeFields, toKey, KEY_PATTERN } from "@/lib/data/fields";
+import { recordLabel, sanitizeFields, toKey, KEY_PATTERN } from "@/lib/data/fields";
+import { objectTag } from "@/lib/data/merge_fields";
 import { SchemaEditor } from "./shared/schema_editor";
 import { RecordDialog } from "./shared/record_dialog";
 import { CsvImport } from "./shared/csv_import";
 import { CodeBlock } from "./shared/code_block";
-import { appBaseUrl, DANGER_BUTTON, DANGER_ICON_BUTTON, formatDate, formatNumber, OUTLINE_BUTTON, relativeTime } from "./shared/format";
+import { TagList } from "./shared/tag_list";
+import { useDataFormat } from "./shared/use_data_format";
+import { useStoredSearch } from "./shared/use_stored_search";
+import { appBaseUrl, DANGER_BUTTON, DANGER_ICON_BUTTON, OUTLINE_BUTTON } from "./shared/format";
 import {
   ActionMenu,
   Badge,
@@ -71,10 +79,10 @@ const RELATIONSHIPS = [
 
 const OBJECT_NAV = [
   { key: "details", label: "Details", icon: FileText, desc: "How the object is named and how it relates to contacts." },
-  { key: "schema", label: "Fields", icon: Braces, desc: "The fields every record stores. Keys are used in lookups and the API." },
+  { key: "schema", label: "Fields", icon: Braces, desc: "The fields every record stores. Keys are used in message tags and the API." },
   { key: "records", label: "Records", icon: Rows3, desc: "Stored records, optionally linked to a contact." },
   { key: "import", label: "Import", icon: FileUp, desc: "Add or update records from a CSV file." },
-  { key: "api", label: "API & personalization", icon: Code2, desc: "Write records from your systems and use them in messages." },
+  { key: "api", label: "Messages & API", icon: Code2, desc: "Put a contact's own record in messages, and add records from your own systems." },
 ];
 
 const MANAGE = "campaign.data.manage";
@@ -118,7 +126,7 @@ function CreateObjectDialog({ open, onOpenChange, onCreate, takenKeys }) {
           <Field label="Object name" htmlFor="o-name" hint="Singular, e.g. Subscription.">
             <Input id="o-name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } }} placeholder="e.g. Subscription" autoFocus />
           </Field>
-          <Field label="API name" hint="Derived from the name; used in lookups and /api/v1/objects/<name>/records.">
+          <Field label="API name" hint="Made from the name. Used in message tags and the API.">
             <div className="rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-muted-foreground">{name.trim() ? apiName : "—"}</div>
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -151,14 +159,18 @@ const toDraft = (o) => ({
   fields: o.fields,
 });
 
-function RecordsSection({ object, canEdit, records, loading, onEdit, onDelete }) {
+function RecordsSection({ object, projectId, canEdit, records, loading, stamp, onEdit, onDelete }) {
+  const { count, fieldValue, relativeTime } = useDataFormat();
   const [query, setQuery] = useState("");
   const shownFields = object.fields.slice(0, 3);
+  const capped = records.length >= LIST_LIMIT;
+  const stored = useStoredSearch(capped ? query.trim() : "", (search) => listObjectRecords(projectId, object.id, { search, searchField: object.primaryField, limit: 500 }), stamp);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return records;
+    if (capped) return stored.rows;
     return records.filter((r) => `${r.externalId} ${r.contact?.email ?? ""} ${Object.values(r.data).join(" ")}`.toLowerCase().includes(q));
-  }, [records, query]);
+  }, [records, query, capped, stored.rows]);
   const pager = usePagination(filtered, { resetKey: query });
 
   if (loading) return <LoadingArea size={44} panel label="Loading records" />;
@@ -177,7 +189,7 @@ function RecordsSection({ object, canEdit, records, loading, onEdit, onDelete })
     ...shownFields
       .filter((f) => f.key !== object.primaryField)
       .slice(0, 2)
-      .map((f) => ({ key: f.key, header: f.label, className: "max-w-[180px] truncate text-muted-foreground", render: (r) => formatValue(f, r.data[f.key]) })),
+      .map((f) => ({ key: f.key, header: f.label, className: "max-w-[180px] truncate text-muted-foreground", render: (r) => fieldValue(f, r.data[f.key]) })),
     { key: "contact", header: "Contact", className: "max-w-[200px] truncate text-muted-foreground", render: (r) => r.contact?.email || r.contact?.name || "—" },
     { key: "updated", header: "Updated", className: "whitespace-nowrap text-muted-foreground", render: (r) => relativeTime(r.updatedAt) },
     {
@@ -201,47 +213,51 @@ function RecordsSection({ object, canEdit, records, loading, onEdit, onDelete })
   return (
     <div className="space-y-4">
       <Toolbar>
-        <SearchInput value={query} onChange={setQuery} placeholder="Search records…" />
+        <SearchInput value={query} onChange={setQuery} placeholder={capped ? "Search by ID or name…" : "Search records…"} />
       </Toolbar>
       <DataTable
         columns={columns}
         data={pager.pageItems}
         getRowKey={(r) => r.id}
         onRowClick={canEdit ? onEdit : undefined}
-        empty={
+        empty={stored.loading ? <LoadingArea size={40} label="Searching" className="py-8" /> : (
           <EmptyState
             icon={Rows3}
             title={query ? "No matches" : "No records yet"}
             description={query ? "Try a different search." : "Add a record by hand, import a CSV, or write records through the API."}
             className="rounded-xl border border-border bg-surface-subtle"
           />
-        }
+        )}
       />
       <ListPagination {...pager} itemLabel="records" />
+      {capped ? <p className="text-xs text-text-secondary">Showing the newest {count(LIST_LIMIT)} of {count(object.recordCount)} records. Search finds the older ones.</p> : null}
     </div>
   );
 }
 
-function ObjectEditor({ record: object, projectId, userId, canEdit, onBack, onSave, onDelete, onCountChange }) {
+function ObjectEditor({ record: object, projectId, userId, canEdit, onBack, onSave, onDelete, onCountChange, onCount }) {
+  const { count: formatNumber, formatDate } = useDataFormat();
   const [draft, setDraft] = useState(() => toDraft(object));
   const [saving, setSaving] = useState(false);
   const [records, setRecords] = useState([]);
+  const [stamp, setStamp] = useState(0);
   const [recordsLoading, setRecordsLoading] = useState(true);
   const [dialog, setDialog] = useState(null);
   const { section } = useWorkspaceUrl();
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
   const dirty = JSON.stringify({ ...draft, fields: sanitizeFields(draft.fields) }) !== JSON.stringify({ ...toDraft(object), fields: sanitizeFields(object.fields) }) || draft.fields.some((f) => f.isNew);
 
-  const loadRecords = useCallback(async () => {
-    const rows = await listObjectRecords(projectId, object.id);
-    setRecords(rows ?? []);
-    setRecordsLoading(false);
-    return rows;
-  }, [projectId, object.id]);
+  // The list and the stored count, read again after a change whose result isn't known here.
+  const refresh = useCallback(async () => {
+    const [rows, fresh] = await Promise.all([listObjectRecords(projectId, object.id, { limit: LIST_LIMIT }), getObjectType(object.id)]);
+    if (rows) setRecords(rows);
+    if (fresh) onCount(object.id, fresh.recordCount);
+    setStamp((s) => s + 1);
+  }, [projectId, object.id, onCount]);
 
   useEffect(() => {
     let alive = true;
-    listObjectRecords(projectId, object.id).then((rows) => {
+    listObjectRecords(projectId, object.id, { limit: LIST_LIMIT }).then((rows) => {
       if (!alive) return;
       setRecords(rows ?? []);
       setRecordsLoading(false);
@@ -269,7 +285,7 @@ function ObjectEditor({ record: object, projectId, userId, canEdit, onBack, onSa
   };
 
   const saveRecord = async (existing, { externalId, contactId, contact, data }) => {
-    if (object.relationship === "one" && contactId && records.some((r) => r.contactId === contactId && r.id !== existing?.id)) {
+    if (object.relationship === "one" && contactId && contactId !== existing?.contactId && (await contactHasRecord(object.id, contactId, { exceptId: existing?.id }))) {
       toast.error("That contact already has a record of this object (one per contact).");
       return false;
     }
@@ -283,6 +299,7 @@ function ObjectEditor({ record: object, projectId, userId, canEdit, onBack, onSa
         return false;
       }
       setRecords((p) => p.map((r) => (r.id === saved.id ? saved : r)));
+      setStamp((s) => s + 1);
       toast.success("Record saved.");
       return true;
     }
@@ -298,6 +315,7 @@ function ObjectEditor({ record: object, projectId, userId, canEdit, onBack, onSa
       return false;
     }
     setRecords((p) => p.map((r) => (r.id === id ? created : r)));
+    setStamp((s) => s + 1);
     toast.success("Record added.");
     return true;
   };
@@ -306,15 +324,15 @@ function ObjectEditor({ record: object, projectId, userId, canEdit, onBack, onSa
     setRecords((p) => p.filter((x) => x.id !== r.id));
     onCountChange(object.id, -1);
     if (await softDeleteObjectRecord(r.id)) {
+      setStamp((s) => s + 1);
       toast.success("Record deleted.");
     } else {
       toast.error("Couldn't delete the record.");
-      onCountChange(object.id, 1);
-      loadRecords();
+      await refresh();
     }
   };
 
-  const importRows = async (rows) => {
+  const importRows = async (rows, { columns, hasEmail, onProgress }) => {
     const emails = rows.map((r) => r.contactEmail).filter(Boolean);
     const contactIds = emails.length ? await contactIdsByEmail(projectId, emails) : {};
     if (contactIds === null) return null;
@@ -322,18 +340,15 @@ function ObjectEditor({ record: object, projectId, userId, canEdit, onBack, onSa
     const prepared = rows.map((r) => {
       const contactId = r.contactEmail ? contactIds[r.contactEmail.trim().toLowerCase()] || null : null;
       if (r.contactEmail && !contactId) unmatched += 1;
-      return { externalId: r.externalId, contactId, data: r.data };
+      // Without an email column the link a record already has stays.
+      return { externalId: r.externalId, contactId: hasEmail ? contactId : undefined, data: r.data };
     });
-    const out = await importObjectRecords(projectId, object.id, prepared, { createdBy: userId });
-    if (!out) return null;
-    const before = records.length;
-    const rowsNow = await loadRecords();
-    if (rowsNow) onCountChange(object.id, rowsNow.length - before);
-    return { ...out, unmatched };
+    const out = await importObjectRecords(projectId, object.id, prepared, { createdBy: userId, columns, onProgress });
+    await refresh();
+    return out && { ...out, unmatched };
   };
 
   const base = appBaseUrl();
-  const firstField = object.fields.find((f) => f.key !== object.primaryField) || object.fields[0];
   const apiExample = `curl -X PUT ${base}/api/v1/objects/${object.key}/records \\
   -H "Authorization: Bearer gck_live_…" \\
   -H "Content-Type: application/json" \\
@@ -346,11 +361,11 @@ function ObjectEditor({ record: object, projectId, userId, canEdit, onBack, onSa
       }
     ]
   }'`;
-  const lookupBase = object.relationship === "one" ? `objects.${object.key}` : `objects.${object.key}.0`;
 
   return (
     <>
       <EditorShell
+        dirty={dirty}
         back={{ label: "Back", onClick: onBack }}
         title={
           <InlineTitleInput
@@ -408,7 +423,7 @@ function ObjectEditor({ record: object, projectId, userId, canEdit, onBack, onSa
                       <SelectContent>{RELATIONSHIPS.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectContent>
                     </Select>
                   </Field>
-                  <Field label="API name" hint="Set at creation; lookups and the API depend on it.">
+                  <Field label="API name" hint="Can't be changed: message tags and the API use it.">
                     <div className="rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-muted-foreground">{object.key}</div>
                   </Field>
                   <Field label="Description" htmlFor="oe-desc" className="sm:col-span-2">
@@ -427,9 +442,11 @@ function ObjectEditor({ record: object, projectId, userId, canEdit, onBack, onSa
             {active === "records" ? (
               <RecordsSection
                 object={object}
+                projectId={projectId}
                 canEdit={canEdit}
                 records={records}
                 loading={recordsLoading}
+                stamp={stamp}
                 onEdit={(r) => setDialog({ record: r })}
                 onDelete={deleteRecord}
               />
@@ -447,23 +464,19 @@ function ObjectEditor({ record: object, projectId, userId, canEdit, onBack, onSa
 
             {active === "api" ? (
               <div className="space-y-4">
-                <SectionCard title="Write records" description="Upsert up to 500 records per request with a secret key that has the data:write scope. Records match on external_id; email or contact_id links a contact.">
-                  <CodeBlock code={apiExample} />
+                <SectionCard title="Use in messages" description="Paste a tag into an email, a text message or a subject line. Each contact sees their own record.">
+                  <TagList rows={object.fields.map((f) => ({ key: objectTag(object, f.key), label: f.label }))} />
+                  <p className="mt-3 text-xs text-text-secondary">
+                    {object.relationship === "many" ? (
+                      <>
+                        <span className="font-mono">.0</span> is the contact&apos;s newest record; <span className="font-mono">.1</span>, <span className="font-mono">.2</span> and so on are older ones.{" "}
+                      </>
+                    ) : null}
+                    A contact without a record sees nothing there, so add a fallback after a bar: <span className="font-mono">{`{{${objectTag(object, object.fields[0]?.key || "name")} | your plan}}`}</span>
+                  </p>
                 </SectionCard>
-                <SectionCard title="Use in messages" description="Personalization reads a contact's records through these paths.">
-                  <div className="divide-y divide-border rounded-lg border border-border">
-                    {object.fields.map((f) => (
-                      <div key={f.key} className="flex items-center justify-between gap-3 px-3 py-2">
-                        <span className="text-sm text-foreground">{f.label}</span>
-                        <code className="font-mono text-xs text-muted-foreground">{`${lookupBase}.${f.key}`}</code>
-                      </div>
-                    ))}
-                  </div>
-                  {object.relationship === "many" && firstField ? (
-                    <p className="mt-3 text-xs text-text-secondary">
-                      Contacts can have many {object.pluralName.toLowerCase()}; <span className="font-mono">.0</span> is the newest. Use <span className="font-mono">.1</span>, <span className="font-mono">.2</span>… for older ones.
-                    </p>
-                  ) : null}
+                <SectionCard title="Send records from your own system" description="Up to 500 records per request, with a secret key that has the data:write scope. A record whose external_id is already here is updated; email or contact_id links it to a contact.">
+                  <CodeBlock code={apiExample} />
                 </SectionCard>
               </div>
             ) : null}
@@ -490,6 +503,7 @@ export function CustomObjectsScreen() {
   const { projectId } = useProject();
   const { can } = useRbac();
   const canEdit = can(MANAGE);
+  const { count: formatNumber, countStat, formatDate } = useDataFormat();
   const [objects, setObjects] = useState([]);
   const [loading, setLoading] = useState(true);
   const [userId, setUserId] = useState(null);
@@ -529,11 +543,11 @@ export function CustomObjectsScreen() {
 
   const stats = useMemo(
     () => [
-      { label: "Objects", value: formatNumber(objects.length) },
-      { label: "Records", value: formatNumber(objects.reduce((s, o) => s + o.recordCount, 0)) },
-      { label: "Fields", value: formatNumber(objects.reduce((s, o) => s + o.fields.length, 0)) },
+      { label: "Objects", value: countStat(objects.length) },
+      { label: "Records", value: countStat(objects.reduce((s, o) => s + o.recordCount, 0)) },
+      { label: "Fields", value: countStat(objects.reduce((s, o) => s + o.fields.length, 0)) },
     ],
-    [objects],
+    [objects, countStat],
   );
 
   const pager = usePagination(filtered, { resetKey: `${query}|${recordsFilter}` });
@@ -548,7 +562,10 @@ export function CustomObjectsScreen() {
     const created = await createObjectType(projectId, { ...input, id, createdBy: userId });
     if (!created) {
       setObjects((p) => p.filter((o) => o.id !== id));
-      if (open) closeRecord();
+      if (open) {
+        forgetUnsaved();
+        closeRecord();
+      }
       toast.error("Couldn't create the object.");
       return null;
     }
@@ -589,7 +606,10 @@ export function CustomObjectsScreen() {
   const handleDelete = async (o) => {
     setDeleteTarget(null);
     setObjects((p) => p.filter((x) => x.id !== o.id));
-    if (o.id === recordId) closeRecord();
+    if (o.id === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     if (await softDeleteObjectType(o.id)) {
       toast.success(`Deleted ${o.name}.`);
     } else {
@@ -599,6 +619,7 @@ export function CustomObjectsScreen() {
   };
 
   const bumpCount = (id, delta) => setObjects((p) => p.map((o) => (o.id === id ? { ...o, recordCount: Math.max(0, o.recordCount + delta) } : o)));
+  const setCount = useCallback((id, recordCount) => setObjects((p) => p.map((o) => (o.id === id ? { ...o, recordCount } : o))), []);
 
   const deleteDialog = (
     <Dialog open={!!deleteTarget} onOpenChange={(o) => !o && setDeleteTarget(null)}>
@@ -606,8 +627,8 @@ export function CustomObjectsScreen() {
         <DialogHeader>
           <DialogTitle>Delete custom object</DialogTitle>
           <DialogDescription>
-            Delete <span className="font-medium text-foreground">{deleteTarget?.name}</span> and hide its {formatNumber(deleteTarget?.recordCount)} records? Messages and API calls using{" "}
-            <span className="font-mono">{deleteTarget?.key}</span> will stop finding them.
+            Delete <span className="font-medium text-foreground">{deleteTarget?.name}</span> and hide its {formatNumber(deleteTarget?.recordCount)} records? Tags that start with{" "}
+            <span className="font-mono">objects.{deleteTarget?.key}</span> then show their fallback text, or nothing, and the API stops taking records for it.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -624,7 +645,7 @@ export function CustomObjectsScreen() {
   if (open) {
     return (
       <>
-        <ObjectEditor key={open.id} record={open} projectId={projectId} userId={userId} canEdit={canEdit} onBack={closeRecord} onSave={handleSave} onDelete={setDeleteTarget} onCountChange={bumpCount} />
+        <ObjectEditor key={open.id} record={open} projectId={projectId} userId={userId} canEdit={canEdit} onBack={closeRecord} onSave={handleSave} onDelete={setDeleteTarget} onCountChange={bumpCount} onCount={setCount} />
         {deleteDialog}
       </>
     );

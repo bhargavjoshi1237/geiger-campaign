@@ -29,7 +29,7 @@ function BlockHtml({ block, brand, settings, nested }) {
     () => renderBlockHtml(block, { brand, settings, placeholders: true, showAllBlocks: true, nested }),
     [block, brand, settings, nested],
   );
-  return <div onClickCapture={swallowLinks} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className="[contain:layout]" onClickCapture={swallowLinks} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 function DropZone({ onDrop, active }) {

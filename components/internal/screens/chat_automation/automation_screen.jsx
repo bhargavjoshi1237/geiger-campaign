@@ -18,7 +18,6 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  EmptyState,
   Field,
   InlineTitleInput,
   Input,
@@ -46,6 +45,7 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useProject } from "@/context/project-context";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { getUser } from "@/lib/supabase/user";
 import { listContactsByIds } from "@/lib/supabase/contacts";
 import { listTrackedEvents } from "@/lib/supabase/tracked_events";
@@ -792,6 +792,7 @@ function ChatAutomationEditor({ record, onBack, onSaved, onDelete, connections, 
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -952,7 +953,10 @@ export function ChatAutomationsScreen({ kinds, title, description, createLabel =
       toast.error("Couldn't delete the automation.");
       return;
     }
-    if (recordId === row.id) closeRecord();
+    if (recordId === row.id) {
+      forgetUnsaved();
+      closeRecord();
+    }
     toast.success("Automation deleted.");
   };
 

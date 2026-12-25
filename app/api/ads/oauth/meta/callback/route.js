@@ -22,7 +22,7 @@ export async function GET(request) {
     const { user } = await requirePermission(state.projectId, ADS_MANAGE);
     if (user.id !== state.userId) return back({ ads: "error", reason: "This connect link was started by someone else." });
     const db = adminClient();
-    if (!db) return back({ ads: "error", reason: "SUPABASE_SERVICE_ROLE_KEY isn't configured on the server." });
+    if (!db) return back({ ads: "error", reason: "Facebook login isn't switched on for this workspace yet." });
     const result = await completeAdsOAuth(db, { projectId: state.projectId, userId: user.id, code, redirectUri: metaAdsRedirectUri() });
     if (!result.ok) return back({ ads: "error", reason: result.error });
     return back({ ads: "connected", connected: result.connected, pending: result.pending });

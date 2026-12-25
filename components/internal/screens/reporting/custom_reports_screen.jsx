@@ -21,11 +21,11 @@ import { ListPagination, usePagination } from "@/components/internal/shared/pagi
 import { EditorShell } from "@/components/internal/shared/editor_shell";
 import FilterDropdown from "@/components/internal/screens/overview/filter_dropdown";
 import { useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
+import { forgetUnsaved } from "@/lib/workspace/leave_guard";
 import { useProject } from "@/context/project-context";
 import { useCan } from "@/context/rbac-context";
 import { getUser } from "@/lib/supabase/user";
 import { createReport, listReports, recordReportRun, softDeleteReport, updateReport } from "@/lib/supabase/reports";
-import { formatDateTime, formatMetric, formatNumber, formatRelative } from "@/lib/reporting/format";
 import {
   CHANNEL_LABELS,
   DIMENSION_MAP,
@@ -70,9 +70,11 @@ import {
 } from "@geiger/ui";
 import { exportReportResult } from "./report_export";
 import { CampaignPicker, OptionPicker } from "./campaign_picker";
-import { CategoryBars, OUTLINE_BUTTON, ReportFailed, TrendChart, TruncatedNote, deltaStat } from "./report_ui";
+import { CategoryBars, OUTLINE_BUTTON, OtherCurrenciesNote, ReportFailed, TrendChart, TruncatedNote, deltaStat } from "./report_ui";
+import { useReportFormat } from "./use_report_format";
 import { useReportSources } from "./use_report_sources";
 import { MetricSelect } from "./widgets";
+import { statValue } from "@/components/internal/shared/stat_value";
 
 const FREQUENCY_TONE = { daily: "success", weekly: "info", monthly: "purple", manual: "neutral" };
 
@@ -96,13 +98,6 @@ const REPORT_NAV = [
 
 const CHANNEL_OPTIONS = Object.entries(CHANNEL_LABELS).map(([value, label]) => ({ value, label }));
 const HORIZONTAL = new Set(["campaign", "domain", "list", "segment", "source", "event", "provider"]);
-const browserZone = () => {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-};
 
 const definitionLabel = (d) => {
   const metric = METRIC_MAP[d.metric]?.label || d.metric;
@@ -114,6 +109,7 @@ const definitionLabel = (d) => {
 const pickEditable = (r) => ({ name: r.name, description: r.description, definition: r.definition, schedule: r.schedule });
 
 function CreateReportDialog({ open, onOpenChange, onCreate }) {
+  const { timezone } = useReportFormat();
   const [name, setName] = useState("");
   const [template, setTemplate] = useState("campaigns");
   const submit = () => {
@@ -122,7 +118,7 @@ function CreateReportDialog({ open, onOpenChange, onCreate }) {
       return;
     }
     const t = TEMPLATES[template];
-    onCreate({ name: name.trim(), description: t.description, definition: normalizeDefinition(t.definition), schedule: normalizeSchedule({ timezone: browserZone() }) });
+    onCreate({ name: name.trim(), description: t.description, definition: normalizeDefinition(t.definition), schedule: normalizeSchedule({ timezone }) });
     setName("");
     setTemplate("campaigns");
     onOpenChange(false);
@@ -169,10 +165,11 @@ function CreateReportDialog({ open, onOpenChange, onCreate }) {
 }
 
 function ResultPreview({ result, chart }) {
+  const fmt = useReportFormat();
   if (!result) return null;
   const { metric, dimension, rows } = result;
   if (chart === "kpi" || dimension.kind === "total") {
-    const stat = deltaStat({ label: metric.label, value: result.value, previous: result.previous, format: metric.format, rate: metric.rate, inverse: metric.inverse, currency: result.currency, range: result.range.key });
+    const stat = deltaStat({ fmt, label: metric.label, value: result.value, previous: result.previous, format: metric.format, rate: metric.rate, inverse: metric.inverse, currency: result.currency, range: result.range.key });
     return (
       <div className="px-5 py-6">
         <p className="text-[11px] font-medium uppercase tracking-wider text-text-secondary">{metric.label} · {result.range.label}</p>
@@ -200,13 +197,14 @@ function ResultPreview({ result, chart }) {
 }
 
 function ResultTable({ result }) {
+  const fmt = useReportFormat();
   if (!result) return null;
   const { metric, dimension, rows } = result;
   const columns = [
     { key: "label", header: dimension.kind === "total" ? "Period" : dimension.label, className: "font-medium text-foreground", render: (r) => (dimension.kind === "total" ? result.range.label : r.label) },
-    { key: "value", header: metric.label, align: "right", className: "tabular-nums text-foreground", render: (r) => formatMetric(r.value, metric.format, result.currency) },
+    { key: "value", header: metric.label, align: "right", className: "tabular-nums text-foreground", render: (r) => fmt.metric(r.value, metric.format, result.currency) },
     ...(metric.rate && metric.family !== "conversion"
-      ? [{ key: "delivered", header: "Delivered", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => formatNumber(r.delivered) }]
+      ? [{ key: "delivered", header: "Delivered", align: "right", className: "tabular-nums text-muted-foreground", render: (r) => fmt.number(r.delivered) }]
       : []),
   ];
   return (
@@ -291,6 +289,7 @@ function Builder({ draft, setDefinition, editable, sources, result, loading }) {
         {result ? (
           <>
             <ResultPreview result={result} chart={def.chart} />
+            <OtherCurrenciesNote others={result.others} className="px-5 pb-4" />
             {def.chart !== "kpi" ? <div className="border-t border-border p-4"><ResultTable result={result} /></div> : null}
           </>
         ) : (
@@ -302,6 +301,7 @@ function Builder({ draft, setDefinition, editable, sources, result, loading }) {
 }
 
 function ScheduleEditor({ schedule, onChange, editable }) {
+  const { timezone } = useReportFormat();
   const [email, setEmail] = useState("");
   const s = schedule;
   const set = (patch) => onChange(normalizeSchedule({ ...s, ...patch }));
@@ -319,7 +319,7 @@ function ScheduleEditor({ schedule, onChange, editable }) {
     <SectionCard bare title="Delivery schedule" description="How often the report runs and who gets the results by email." contentClassName="space-y-4">
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Field label="Frequency" htmlFor="rs-frequency">
-          <Select value={s.frequency} onValueChange={(v) => set({ frequency: v, timezone: s.timezone === "UTC" ? browserZone() : s.timezone })} disabled={!editable}>
+          <Select value={s.frequency} onValueChange={(v) => set({ frequency: v, timezone: s.frequency === "manual" ? timezone : s.timezone })} disabled={!editable}>
             <SelectTrigger id="rs-frequency" className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>{FREQUENCIES.map((f) => <SelectItem key={f.value} value={f.value}>{f.label}</SelectItem>)}</SelectContent>
           </Select>
@@ -349,7 +349,12 @@ function ScheduleEditor({ schedule, onChange, editable }) {
               </Select>
             </Field>
             <Field label="Time zone" htmlFor="rs-zone">
-              <Input id="rs-zone" value={s.timezone} readOnly className="text-muted-foreground" />
+              <Select value={s.timezone} onValueChange={(v) => set({ timezone: v })} disabled={!editable || s.timezone === timezone}>
+                <SelectTrigger id="rs-zone" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {[...new Set([timezone, s.timezone])].map((z) => <SelectItem key={z} value={z}>{z.replace(/_/g, " ")}{z === timezone ? " (workspace)" : ""}</SelectItem>)}
+                </SelectContent>
+              </Select>
             </Field>
           </>
         ) : null}
@@ -357,7 +362,7 @@ function ScheduleEditor({ schedule, onChange, editable }) {
       <p className="text-sm text-text-secondary">{describeSchedule(s)}.</p>
 
       {s.frequency !== "manual" ? (
-        <Field label="Recipients" htmlFor="rs-email" hint="Each recipient gets the results table by email on the first scheduler run after the send time.">
+        <Field label="Recipients" htmlFor="rs-email" hint="Each recipient gets the results table by email, usually within an hour of the send time.">
           <div className="flex gap-2">
             <Input
               id="rs-email"
@@ -400,20 +405,21 @@ function ScheduleEditor({ schedule, onChange, editable }) {
 }
 
 function ActivityPanel({ record }) {
+  const { dateTime, number, relative } = useReportFormat();
   const runs = record.runs || [];
   return (
-    <SectionCard bodyPadding={false} title="Recent runs" description={record.lastRunAt ? `Last run ${formatRelative(record.lastRunAt)}.` : "This report hasn't run yet."}>
+    <SectionCard bodyPadding={false} title="Recent runs" description={record.lastRunAt ? `Last run ${relative(record.lastRunAt)}.` : "This report hasn't run yet."}>
       {runs.length ? (
         <div className="divide-y divide-border">
           {runs.map((run, i) => (
             <div key={`${run.at}-${i}`} className="flex items-center justify-between gap-3 px-5 py-3 text-sm">
               <span className="min-w-0">
-                <span className="block text-foreground">{formatDateTime(run.at)}</span>
+                <span className="block text-foreground">{dateTime(run.at)}</span>
                 <span className="block truncate text-xs text-text-secondary">
                   {run.trigger === "schedule" ? `Scheduled · emailed ${run.sentTo?.length ? run.sentTo.join(", ") : "no one (send failed)"}` : "Run manually"}
                 </span>
               </span>
-              <span className="shrink-0 text-xs tabular-nums text-text-secondary">{formatNumber(run.rows || 0)} rows</span>
+              <span className="shrink-0 text-xs tabular-nums text-text-secondary">{number(run.rows)} rows</span>
             </div>
           ))}
         </div>
@@ -425,6 +431,7 @@ function ActivityPanel({ record }) {
 }
 
 function CustomReportEditor({ record, editable, busy, onBack, onSave, onRun, onDuplicate, onDelete }) {
+  const { relative } = useReportFormat();
   const [draft, setDraft] = useState(() => pickEditable(record));
   const set = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }));
   const setDefinition = (patch) => setDraft((d) => ({ ...d, definition: normalizeDefinition({ ...d.definition, ...patch }) }));
@@ -439,6 +446,7 @@ function CustomReportEditor({ record, editable, busy, onBack, onSave, onRun, onD
   const prepared = useMemo(() => (sources ? prepareSources(sources) : null), [sources]);
   const result = useMemo(() => (prepared && loadedAt ? runQuery(def, prepared, { now: loadedAt }) : null), [def, prepared, loadedAt]);
   const patch = () => ({ ...draft, name: draft.name.trim() || "Untitled report", description: draft.description.trim() });
+  const settle = (saved) => saved && setDraft(pickEditable(saved));
 
   const download = () => {
     if (!result) return;
@@ -448,6 +456,7 @@ function CustomReportEditor({ record, editable, busy, onBack, onSave, onRun, onD
 
   return (
     <EditorShell
+      dirty={dirty}
       back={{ label: "Back", onClick: onBack }}
       title={
         <InlineTitleInput
@@ -462,18 +471,18 @@ function CustomReportEditor({ record, editable, busy, onBack, onSave, onRun, onD
       badges={
         <>
           <Badge variant={FREQUENCY_TONE[draft.schedule.frequency]}>{FREQUENCIES.find((f) => f.value === draft.schedule.frequency)?.label}</Badge>
-          <span className="text-xs text-text-tertiary">{record.lastRunAt ? `Last run ${formatRelative(record.lastRunAt)}` : "Never run"}</span>
+          <span className="text-xs text-text-tertiary">{record.lastRunAt ? `Last run ${relative(record.lastRunAt)}` : "Never run"}</span>
         </>
       }
       actions={
         <>
           {editable ? (
-            <Button variant="outline" className={OUTLINE_BUTTON} disabled={!dirty || busy} onClick={() => onSave(record, patch())}>
+            <Button variant="outline" className={OUTLINE_BUTTON} disabled={!dirty || busy} onClick={async () => settle(await onSave(record, patch()))}>
               {busy === "save" ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Save
             </Button>
           ) : null}
           {editable ? (
-            <Button onClick={() => result && onRun(record, patch(), result)} disabled={!result || Boolean(busy)}>
+            <Button onClick={async () => result && settle(await onRun(record, patch(), result))} disabled={!result || Boolean(busy)}>
               {busy === "run" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Run now
             </Button>
           ) : null}
@@ -524,6 +533,7 @@ function CustomReportEditor({ record, editable, busy, onBack, onSave, onRun, onD
 
 export function CustomReportsScreen() {
   const { projectId } = useProject();
+  const { metric, number, relative } = useReportFormat();
   const canEdit = useCan("campaign.report.edit");
   const { recordId, openRecord, closeRecord } = useWorkspaceUrl();
   const [state, setState] = useState({ for: null, rows: [], failed: false });
@@ -561,12 +571,12 @@ export function CustomReportsScreen() {
     const newest = latest.length ? Math.max(...latest) : null;
     const runs = reports.reduce((s, r) => s + (r.runs?.length || 0), 0);
     return [
-      { label: "Reports", value: reports.length.toLocaleString("en-US") },
-      { label: "Scheduled", value: scheduled.toLocaleString("en-US"), footer: `${recipients} ${recipients === 1 ? "recipient" : "recipients"}` },
-      { label: "Recent runs", value: runs.toLocaleString("en-US"), footer: "Last 10 kept per report" },
-      { label: "Last run", value: newest ? formatRelative(new Date(newest).toISOString()) : "—" },
+      { label: "Reports", value: number(reports.length) },
+      { label: "Scheduled", value: number(scheduled), footer: `${number(recipients)} ${recipients === 1 ? "recipient" : "recipients"}` },
+      { label: "Recent runs", value: number(runs), footer: "Last 10 kept per report" },
+      { label: "Last run", value: statValue(relative(newest)) },
     ];
-  }, [reports]);
+  }, [reports, number, relative]);
 
   const pager = usePagination(filtered, { resetKey: `${search}|${frequencyFilter}` });
 
@@ -612,22 +622,26 @@ export function CustomReportsScreen() {
   const handleRun = async (record, patch, result) => {
     const dirty = JSON.stringify(pickEditable(record)) !== JSON.stringify(patch);
     const base = dirty ? await handleSave(record, patch) : record;
-    if (!base) return;
+    if (!base) return null;
     setBusy({ id: record.id, kind: "run" });
     const updated = await recordReportRun(base, { trigger: "manual", rows: result.rows.length, value: result.value });
     setBusy({ id: null, kind: null });
     if (updated) {
       setReports((p) => p.map((r) => (r.id === record.id ? updated : r)));
-      toast.success(`Report ran: ${formatMetric(result.value, result.metric.format, result.currency)} across ${formatNumber(result.rows.length)} rows.`);
+      toast.success(`Report ran: ${metric(result.value, result.metric.format, result.currency)} across ${number(result.rows.length)} ${result.rows.length === 1 ? "row" : "rows"}.`);
     } else {
       toast.error("The report ran, but its run history couldn't be saved.");
     }
+    return base;
   };
 
   const handleDelete = async (r) => {
     setDeleteTarget(null);
     setReports((p) => p.filter((x) => x.id !== r.id));
-    if (String(r.id) === recordId) closeRecord();
+    if (String(r.id) === recordId) {
+      forgetUnsaved();
+      closeRecord();
+    }
     const ok = await softDeleteReport(r.id);
     if (ok) toast.success(`Deleted "${r.name}".`);
     else {
@@ -695,7 +709,7 @@ export function CustomReportsScreen() {
       header: "Schedule",
       render: (r) => <Badge variant={FREQUENCY_TONE[r.schedule.frequency]}>{FREQUENCIES.find((f) => f.value === r.schedule.frequency)?.label}</Badge>,
     },
-    { key: "lastRun", header: "Last run", className: "whitespace-nowrap text-muted-foreground", render: (r) => (r.lastRunAt ? formatRelative(r.lastRunAt) : "Never") },
+    { key: "lastRun", header: "Last run", className: "whitespace-nowrap text-muted-foreground", render: (r) => (r.lastRunAt ? relative(r.lastRunAt) : "Never") },
     {
       key: "actions",
       header: "",

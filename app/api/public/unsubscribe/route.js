@@ -4,7 +4,8 @@ import { adminClient } from "@/lib/supabase/admin";
 
 // Unsubscribe / preference changes from the recipient page (form POST, redirects back to /u/<token>)
 // and RFC 8058 one-click (POST ?t=<token> with List-Unsubscribe=One-Click, answers 200). No login:
-// the signed token is the authorization.
+// the signed token is the authorization. A GET, from someone opening the header's link, shows the page and
+// changes nothing.
 export const runtime = "nodejs";
 
 const ACTIONS = new Set(["all", "lists", "resubscribe"]);
@@ -29,6 +30,10 @@ async function readInput(request) {
   return { oneClick: /List-Unsubscribe=One-Click/i.test(text) };
 }
 
+// A relative address, so it stays on the domain the visitor sees.
+const toPage = (token, query = "") =>
+  new Response(null, { status: 303, headers: { Location: `${process.env.NEXT_PUBLIC_BASE_PATH || ""}/u/${encodeURIComponent(token)}${query}` } });
+
 export async function POST(request) {
   const url = new URL(request.url);
   const input = await readInput(request);
@@ -38,19 +43,25 @@ export async function POST(request) {
   const db = adminClient();
   if (!db) return json({ error: "Preferences can't be changed right now." }, 503);
 
-  const result = await applyPreferenceChange(db, token, {
+  const change = applyPreferenceChange(db, token, {
     action,
     keepListIds: input.keep || [],
     method: oneClick ? "one_click" : "preference_centre",
     ip: (request.headers.get("x-forwarded-for") || "").split(",")[0].trim() || null,
     userAgent: request.headers.get("user-agent"),
   });
+  const result = await change.catch((error) => {
+    console.error("[api.unsubscribe]", error);
+    return { status: "failed" };
+  });
 
   if (oneClick || input.json) {
-    const ok = !["invalid"].includes(result.status);
-    return json({ status: result.status }, ok ? 200 : 400);
+    return json({ status: result.status }, { invalid: 400, failed: 500 }[result.status] || 200);
   }
-  const back = new URL(`${process.env.NEXT_PUBLIC_BASE_PATH || ""}/u/${encodeURIComponent(token)}`, request.url);
-  back.searchParams.set("status", result.status);
-  return Response.redirect(back, 303);
+  // The page's "couldn't be applied" notice covers both.
+  return toPage(token, `?status=${result.status === "failed" ? "invalid" : result.status}`);
+}
+
+export async function GET(request) {
+  return toPage(new URL(request.url).searchParams.get("t") || "invalid");
 }

@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 export async function GET(request, { params }) {
   const { slug } = await params;
   const db = adminClient();
-  if (!db) return new NextResponse("Short links aren't available on this deployment.", { status: 503 });
+  if (!db) return new NextResponse("Short links aren't available right now.", { status: 503 });
   try {
     const destination = await resolveShortLink(db, slug, request);
     if (!destination) return new NextResponse("This link doesn't exist or has been removed.", { status: 404 });
