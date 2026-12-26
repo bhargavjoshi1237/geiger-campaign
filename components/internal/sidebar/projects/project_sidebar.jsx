@@ -55,7 +55,13 @@ function MobileSidebarHeader() {
 }
 
 export function ProjectSidebar({ activeTab = "Overview", onTabChange = () => {} }) {
-  const { toggleSidebar } = useSidebar();
+  const { toggleSidebar, setOpenMobile } = useSidebar();
+
+  // The frame stays mounted between tabs, so the phone menu has to be closed here.
+  const openTab = (title) => {
+    setOpenMobile(false);
+    onTabChange(title);
+  };
   const { can } = useRbac();
   const [expandedItems, setExpandedItems] = useState({});
 
@@ -97,10 +103,10 @@ export function ProjectSidebar({ activeTab = "Overview", onTabChange = () => {} 
                       activeSubTab={activeTab}
                       onClick={(tabTitle) => {
                         if (typeof tabTitle === "string") {
-                          onTabChange(tabTitle);
+                          openTab(tabTitle);
                         } else {
                           setExpandedItems({});
-                          onTabChange(item.title);
+                          openTab(item.title);
                         }
                       }}
                       badge={item.badge}
@@ -119,7 +125,7 @@ export function ProjectSidebar({ activeTab = "Overview", onTabChange = () => {} 
                       activeTab={activeTab}
                       isExpanded={isExpanded(LATER, laterItems)}
                       onToggle={() => toggleExpand(LATER, laterItems)}
-                      onSelect={onTabChange}
+                      onSelect={openTab}
                     />
                   </SidebarMenu>
                 </SidebarGroupContent>
