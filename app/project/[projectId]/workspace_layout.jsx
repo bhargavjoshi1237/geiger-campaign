@@ -39,7 +39,7 @@ function WorkspaceShell({ children }) {
   );
 }
 
-// Lives in the layout, not the page: the [[...rest]] page remounts on every tab change, which would drop the loaded
+// Lives in the layout, not the page: a link to another tab remounts the [[...rest]] page, which would drop the loaded
 // project and role and redraw the whole shell each time.
 export default function ProjectWorkspaceLayout({ children }) {
   // useSearchParams / useParams (via useWorkspaceUrl) need a Suspense boundary.

@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import Link from "next/link";
 import {
   Avatar,
   AvatarFallback,
@@ -36,7 +35,6 @@ import { getUser, invalidateUserCache } from "@/lib/supabase/user";
 import { createClient } from "@/lib/supabase/client";
 import { isPlaygroundActive } from "@/lib/playground/mode";
 import { useOptionalProject } from "@/context/project-context";
-import { tabToSlug } from "@/lib/workspace/tabs";
 
 const itemBaseStyle =
   "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm cursor-default transition-colors outline-none";
@@ -45,7 +43,8 @@ const itemHoverStyle = "hover:bg-surface-active focus:bg-surface-active text-mut
 
 // The session is geiger-dash's (it serves this app under /campaign and owns sign-in), so account routes live there.
 // Plain <a> keeps them at the domain root; next/link would prefix this app's basePath.
-export function ProfileDropdown({ children }) {
+// `onOpenTab` opens a workspace tab in place; without it (the site header) the settings entries stay hidden.
+export function ProfileDropdown({ children, onOpenTab }) {
   const [user, setUser] = useState(null);
   const { theme, setTheme } = useTheme();
   const project = useOptionalProject()?.project ?? null;
@@ -73,7 +72,7 @@ export function ProfileDropdown({ children }) {
 
   const profileHref = user?.id ? `/profile/${user.id}` : "/profile";
   const organizationHref = project?.organization_id ? `/org/${project.organization_id}` : "/org";
-  const projectBase = live && project?.id ? `/project/${project.id}` : null;
+  const showProjectTabs = Boolean(live && project?.id && onOpenTab);
 
   const handleSignOut = async () => {
     if (!live) return;
@@ -192,20 +191,16 @@ export function ProfileDropdown({ children }) {
             </DropdownMenuItem>
 
             {/* Project-scoped settings tabs — nothing to point at without an open project. */}
-            {projectBase ? (
+            {showProjectTabs ? (
               <>
-                <DropdownMenuItem asChild className={`${itemBaseStyle} ${itemHoverStyle}`}>
-                  <Link href={`${projectBase}/${tabToSlug("General")}`}>
-                    <Settings className="size-4 text-muted-foreground" />
-                    <span>Settings</span>
-                  </Link>
+                <DropdownMenuItem onSelect={() => onOpenTab("General")} className={`${itemBaseStyle} ${itemHoverStyle}`}>
+                  <Settings className="size-4 text-muted-foreground" />
+                  <span>Settings</span>
                 </DropdownMenuItem>
 
-                <DropdownMenuItem asChild className={`${itemBaseStyle} ${itemHoverStyle}`}>
-                  <Link href={`${projectBase}/${tabToSlug("Team & Roles")}`}>
-                    <ShieldCheck className="size-4 text-muted-foreground" />
-                    <span>Security</span>
-                  </Link>
+                <DropdownMenuItem onSelect={() => onOpenTab("Team & Roles")} className={`${itemBaseStyle} ${itemHoverStyle}`}>
+                  <ShieldCheck className="size-4 text-muted-foreground" />
+                  <span>Security</span>
                 </DropdownMenuItem>
               </>
             ) : null}

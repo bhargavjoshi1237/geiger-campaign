@@ -112,7 +112,7 @@ export function Topbar() {
           <SidebarTrigger className="md:hidden -ml-2 text-foreground" />
         }
         notifications={<NotificationsDropdown />}
-        profile={<ProfileDropdown />}
+        profile={<ProfileDropdown onOpenTab={setTab} />}
         activity={<SupabaseActivityLine />}
       />
     </div>

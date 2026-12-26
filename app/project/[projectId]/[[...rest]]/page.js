@@ -16,7 +16,8 @@ import { useWorkspaceLocale, useWorkspaceLocaleReady } from "@/lib/settings/use_
 
 // The active screen for the current tab, gated on the path's project resolving
 // to one the user can reach. Keyed by project id so switching projects remounts
-// the screen and it re-fetches its (now project-scoped) data from a clean slate.
+// the screen and it re-fetches its (now project-scoped) data from a clean slate;
+// keyed by tab too, since tabs change without a new page and some share a screen.
 function ScreenArea({ tab, Screen }) {
   const router = useRouter();
   const { project, projects, loading } = useProject();
@@ -62,7 +63,7 @@ function ScreenArea({ tab, Screen }) {
   }
 
   return (
-    <div key={project.id} className="h-full">
+    <div key={`${project.id}/${tab}`} className="h-full">
       <ScreenBoundary title={tab} place={`${tab}/${recordId || ""}`} onHome={tab === DEFAULT_TAB ? null : () => setTab(DEFAULT_TAB)}>
         {Screen ? <Screen /> : <ComingSoonScreen title={tab} />}
       </ScreenBoundary>
