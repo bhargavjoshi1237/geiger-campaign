@@ -68,7 +68,6 @@ import { useReportFormat } from "@/components/internal/screens/reporting/use_rep
 import {
   OtherCurrenciesNote,
   ReportFailed,
-  ReportLoading,
   SERIES,
   TOOLTIP_CLASS,
   TruncatedNote,
@@ -86,8 +85,8 @@ import {
 } from "@/lib/reporting/aggregate";
 import { attributionTotals, creditsBy, otherRevenue } from "@/lib/reporting/attribution";
 import { channelLabel, prepareSources } from "@/lib/reporting/query";
-import { DAY, DEFAULT_RANGE, bucketKey, buildBuckets, inWindow, rangeLabel, resolveRange, toTime } from "@/lib/reporting/ranges";
-import { useWorkspaceLocale } from "@/lib/settings/use_workspace_locale";
+import { DAY, DEFAULT_RANGE, bucketKey, buildBuckets, inWindow, previousLabel, rangeLabel, resolveRange, toTime } from "@/lib/reporting/ranges";
+import { useWorkspaceLocale, useWorkspaceLocaleReady } from "@/lib/settings/use_workspace_locale";
 
 // Monochrome chart inks from the suite's chart tokens; the donut/radar outline matches the card surface.
 const INK = SERIES[0];
@@ -207,12 +206,6 @@ function OverviewHeader({ summary }) {
   );
 }
 
-const EMPTY_SUMMARY = [
-  { label: "Campaigns", value: "0" },
-  { label: "Scheduled", value: "0" },
-  { label: "Subscribers", value: "0" },
-];
-
 function CampaignScopeSelect({ campaigns, selected, onChange }) {
   const all = selected.length === 0;
   const clip = (s) => (s.length > 5 ? `${s.slice(0, 5)}…` : s);
@@ -258,7 +251,7 @@ function CampaignScopeSelect({ campaigns, selected, onChange }) {
 
 // --- Performance over time (line) -------------------------------------------------------------------
 
-function PerformanceTrendWidget({ deliveries, attributed, range, campaigns, currency }) {
+function PerformanceTrendWidget({ pending, deliveries, attributed, range, campaigns, currency }) {
   const { money, number, compact } = useWorkspaceLocale();
   const [metric, setMetric] = useState("sends");
   const [scope, setScope] = useState([]);
@@ -293,7 +286,8 @@ function PerformanceTrendWidget({ deliveries, attributed, range, campaigns, curr
     <WidgetShell contentClassName="flex flex-col">
       {header}
       <div className="mt-4 flex min-h-0 flex-1 items-center justify-center">
-        {hasData ? (
+        {/* Mid-load the line sits flat at zero and rises once the figures land. */}
+        {hasData || pending ? (
           <ChartContainer config={{ value: { label: selected.label, color: INK } }} className="mx-auto h-full w-full">
             <LineChart data={data} margin={{ top: 24, right: 16, left: 12, bottom: 0 }}>
               <CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="3 3" />
@@ -344,7 +338,7 @@ function PerformanceTrendWidget({ deliveries, attributed, range, campaigns, curr
 
 // --- Channel mix (donut) ----------------------------------------------------------------------------
 
-function ChannelMixWidget({ deliveries }) {
+function ChannelMixWidget({ pending, deliveries }) {
   const { number, compact } = useWorkspaceLocale();
   const mix = useMemo(() => {
     const sorted = [...groupBy(deliveries, (d) => d.channel).entries()]
@@ -364,6 +358,23 @@ function ChannelMixWidget({ deliveries }) {
   const selectedIndex = Math.max(chartData.findIndex((c) => c.key === activeKey), 0);
   const selectedItem = chartData[selectedIndex];
   const chartConfig = Object.fromEntries(mix.map((c, i) => [c.key, { label: c.label, color: SERIES[i % SERIES.length] }]));
+
+  // A donut has no zero shape, so mid-load an empty ring holds its place.
+  if (pending && !mix.length) {
+    return (
+      <WidgetShell contentClassName="flex flex-col">
+        <WidgetHeader title="Channel Mix" subtitle="Messages sent by channel." />
+        <div className="relative mt-4 flex min-h-0 w-full flex-1 items-center justify-center">
+          <div className="h-[156px] w-[156px] rounded-full border-[34px] border-border" />
+          <div className="pointer-events-none absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center">
+            <span className="text-3xl font-bold leading-none text-foreground">0</span>
+            <span className="mt-1 text-xs font-medium text-muted-foreground">0% share</span>
+          </div>
+        </div>
+        <p className="mt-2 text-center text-xs text-text-secondary">0 of 0 messages sent</p>
+      </WidgetShell>
+    );
+  }
 
   if (!mix.length) {
     return (
@@ -426,7 +437,7 @@ function ChannelMixWidget({ deliveries }) {
 
 // --- Engagement funnel (radar) ----------------------------------------------------------------------
 
-function EngagementFunnelWidget({ summary }) {
+function EngagementFunnelWidget({ pending, summary }) {
   const { number } = useWorkspaceLocale();
   const stages = [
     { key: "sent", label: "Messages sent", short: "Sent", value: summary.sends },
@@ -451,7 +462,7 @@ function EngagementFunnelWidget({ summary }) {
         }
       />
       <div className="mt-1 flex min-h-0 flex-1 items-center justify-center">
-        {top > 0 ? (
+        {top > 0 || pending ? (
           <ChartContainer config={{ share: { label: "Share of sends", color: INK } }} className="mx-auto aspect-square h-full max-h-[210px]">
             <RadarChart data={chartData} margin={{ top: 8, right: 8, bottom: 8, left: 8 }}>
               <ChartTooltip
@@ -495,13 +506,13 @@ function EngagementFunnelWidget({ summary }) {
 
 // --- Rate gauge (radial) ----------------------------------------------------------------------------
 
-function GaugeWidget({ title, subtitle, caption, noun, part, whole, deliveries, campaigns }) {
+function GaugeWidget({ pending, title, subtitle, caption, noun, part, whole, deliveries, campaigns }) {
   const { number } = useWorkspaceLocale();
   const [scope, setScope] = useState([]);
   const totals = useMemo(() => summarize(scopeRows(deliveries, scope)), [deliveries, scope]);
   const pct = toPct(totals[whole] > 0 ? totals[part] / totals[whole] : 0);
   const endAngle = 90 - (pct / 100) * 360;
-  const footnote = totals[whole] > 0 ? `${number(totals[part])} of ${number(totals[whole])} ${noun.toLowerCase()}` : "No sends in this period";
+  const footnote = totals[whole] > 0 || pending ? `${number(totals[part])} of ${number(totals[whole])} ${noun.toLowerCase()}` : "No sends in this period";
 
   return (
     <WidgetShell contentClassName="flex flex-col">
@@ -544,7 +555,7 @@ function GaugeWidget({ title, subtitle, caption, noun, part, whole, deliveries, 
 
 // --- Top performing campaigns -----------------------------------------------------------------------
 
-function TopCampaignsTable({ rows, campaigns, baseline, currency, onOpen }) {
+function TopCampaignsTable({ pending, rows, campaigns, baseline, currency, onOpen }) {
   const { money, number, percent } = useWorkspaceLocale();
   const [sortBy, setSortBy] = useState("revenue");
   const [scope, setScope] = useState([]);
@@ -573,7 +584,8 @@ function TopCampaignsTable({ rows, campaigns, baseline, currency, onOpen }) {
       </div>
 
       <div className="overflow-hidden rounded-2xl border border-border bg-surface-card">
-        {sorted.length === 0 ? (
+        {/* Mid-load the table keeps its header rather than saying nothing was sent. */}
+        {sorted.length === 0 && !pending ? (
           <EmptyState icon={Megaphone} title="No campaigns sent in this period" description="Send a campaign, or widen the date range." />
         ) : (
           <Table>
@@ -706,18 +718,25 @@ const range = DEFAULT_RANGE;
 
 export function CampaignOverviewScreen() {
   const { setTab, openRecordInTab } = useWorkspaceUrl();
-  const { money, number, percent, currency: ownCurrency } = useWorkspaceLocale();
+  const general = useWorkspaceLocale();
+  const { money, number, percent, currency: ownCurrency } = general;
   const fmt = useReportFormat();
   const { loading, failed, truncated, sources, loadedAt, reload } = useReportSources({
     range,
     include: ["campaigns", "deliveries", "events", "contacts"],
   });
+  const localeReady = useWorkspaceLocaleReady();
+  const [openedAt] = useState(() => new Date());
+  const loaded = Boolean(sources && loadedAt && localeReady);
+  // No loader: the page lays out at zero and fills in once the rows and settings land, as the events overview does.
+  // Widgets are told the figures aren't in yet, so none claims there is nothing to show.
+  const pending = !loaded || failed;
 
   const model = useMemo(() => {
-    if (!sources || !loadedAt) return null;
-    const p = prepareSources(sources);
-    const r = resolveRange(range, loadedAt, sources.general);
-    const now = loadedAt.getTime();
+    const asOf = loaded ? loadedAt : openedAt;
+    const p = prepareSources(loaded ? sources : { general });
+    const r = resolveRange(range, asOf, general);
+    const now = asOf.getTime();
     const windowDeliveries = deliveriesInWindow(p.deliveries, r.start, r.end);
     const current = summarize(windowDeliveries);
     const previous = summarize(deliveriesInWindow(p.deliveries, r.prevStart, r.prevEnd));
@@ -731,7 +750,7 @@ export function CampaignOverviewScreen() {
 
     const stats = [
       deltaStat({ label: "Messages sent", value: current.sends, previous: previous.sends, range, fmt, display: number(current.sends) }),
-      deltaStat({ label: "Click rate", value: current.clickRate, previous: previous.clickRate, rate: true, range, fmt, display: statValue(showRate(current.clickRate, percent)) }),
+      deltaStat({ label: "Click rate", value: current.clickRate, previous: previous.clickRate, rate: true, range, fmt, display: statValue(showRate(pending ? current.clickRate ?? 0 : current.clickRate, percent)) }),
       deltaStat({
         label: "Attributed revenue",
         value: convNow.attributedRevenue,
@@ -761,7 +780,8 @@ export function CampaignOverviewScreen() {
 
     return {
       currency,
-      stats,
+      // "No data for the previous period" is a finding, so it waits for the figures.
+      stats: pending ? stats.map((s) => ({ ...s, footer: previousLabel(range) })) : stats,
       others: otherRevenue(salesNow),
       summary: current,
       range: r,
@@ -784,80 +804,78 @@ export function CampaignOverviewScreen() {
         { label: "Subscribers", value: number(p.contacts.filter((c) => c.status === "subscribed").length) },
       ],
     };
-  }, [sources, loadedAt, money, number, percent, ownCurrency, fmt]);
+  }, [loaded, pending, sources, loadedAt, openedAt, general, money, number, percent, ownCurrency, fmt]);
 
   const openCampaign = (c) => openRecordInTab(String(c.id), "All Campaigns");
 
   return (
     <MainScreenWrapper>
-      <OverviewHeader summary={model?.header ?? EMPTY_SUMMARY} />
+      <OverviewHeader summary={model.header} />
 
       {failed && !loading ? <ReportFailed onRetry={reload} /> : null}
 
-      {!model ? (
-        <ReportLoading size={72} label="Loading overview" />
-      ) : (
-        <>
-          <StatsBar stats={model.stats} columns={4} />
-          <OtherCurrenciesNote others={model.others} />
-          <TruncatedNote show={truncated} />
+      <StatsBar stats={model.stats} columns={4} />
+      <OtherCurrenciesNote others={model.others} />
+      <TruncatedNote show={truncated} />
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="h-[360px] lg:col-span-2">
-              <PerformanceTrendWidget
-                deliveries={model.allDeliveries}
-                attributed={model.attributed}
-                range={model.range}
-                campaigns={model.scopeCampaigns}
-                currency={model.currency}
-              />
-            </div>
-            <div className="h-[360px]">
-              <ChannelMixWidget deliveries={model.deliveries} />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div className="h-[300px]">
-              <EngagementFunnelWidget summary={model.summary} />
-            </div>
-            <div className="h-[300px]">
-              <GaugeWidget
-                title="Delivery Rate"
-                subtitle="Delivered vs. sent."
-                caption="Delivered"
-                noun="Delivered"
-                part="delivered"
-                whole="sends"
-                deliveries={model.deliveries}
-                campaigns={model.scopeCampaigns}
-              />
-            </div>
-            <div className="h-[300px]">
-              <GaugeWidget
-                title="Open Rate"
-                subtitle="Opened vs. delivered."
-                caption="Opened"
-                noun="Opened"
-                part="opens"
-                whole="delivered"
-                deliveries={model.deliveries}
-                campaigns={model.scopeCampaigns}
-              />
-            </div>
-          </div>
-
-          <TopCampaignsTable
-            rows={model.sent}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <div className="h-[360px] lg:col-span-2">
+          <PerformanceTrendWidget
+            pending={pending}
+            deliveries={model.allDeliveries}
+            attributed={model.attributed}
+            range={model.range}
             campaigns={model.scopeCampaigns}
-            baseline={model.summary.clickRate}
             currency={model.currency}
-            onOpen={openCampaign}
           />
+        </div>
+        <div className="h-[360px]">
+          <ChannelMixWidget pending={pending} deliveries={model.deliveries} />
+        </div>
+      </div>
 
-          <AttentionCard items={model.attention} onOpen={setTab} />
-        </>
-      )}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="h-[300px]">
+          <EngagementFunnelWidget pending={pending} summary={model.summary} />
+        </div>
+        <div className="h-[300px]">
+          <GaugeWidget
+            pending={pending}
+            title="Delivery Rate"
+            subtitle="Delivered vs. sent."
+            caption="Delivered"
+            noun="Delivered"
+            part="delivered"
+            whole="sends"
+            deliveries={model.deliveries}
+            campaigns={model.scopeCampaigns}
+          />
+        </div>
+        <div className="h-[300px]">
+          <GaugeWidget
+            pending={pending}
+            title="Open Rate"
+            subtitle="Opened vs. delivered."
+            caption="Opened"
+            noun="Opened"
+            part="opens"
+            whole="delivered"
+            deliveries={model.deliveries}
+            campaigns={model.scopeCampaigns}
+          />
+        </div>
+      </div>
+
+      <TopCampaignsTable
+        pending={pending}
+        rows={model.sent}
+        campaigns={model.scopeCampaigns}
+        baseline={model.summary.clickRate}
+        currency={model.currency}
+        onOpen={openCampaign}
+      />
+
+      <AttentionCard items={model.attention} onOpen={setTab} />
     </MainScreenWrapper>
   );
 }

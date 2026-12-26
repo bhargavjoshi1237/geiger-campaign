@@ -1,28 +1,16 @@
 "use client";
 
-import React, { Suspense, useEffect } from "react";
+import React, { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Lock } from "lucide-react";
-import { ProjectSidebar } from "@/components/internal/sidebar/projects/project_sidebar";
-import { Topbar } from "@/components/internal/topbar/topbar";
-import {
-  Button,
-  EmptyState,
-  LoadingArea,
-  SidebarInset,
-  SidebarProvider,
-} from "@geiger/ui";
+import { Button, EmptyState, LoadingArea } from "@geiger/ui";
 import { ComingSoonScreen } from "@/components/internal/screens/coming_soon";
 import { getScreen } from "@/components/internal/screens/screen_registry";
 import { NoProjects } from "@/components/internal/shared/no_projects";
 import { ScreenBoundary } from "@/components/internal/shared/screen_boundary";
 import { DEFAULT_TAB, useWorkspaceUrl } from "@/lib/hooks/use-workspace-url";
-import {
-  ProjectProvider,
-  useProject,
-  pickDefaultProjectId,
-} from "@/context/project-context";
-import { RbacProvider, useRbac } from "@/context/rbac-context";
+import { useProject, pickDefaultProjectId } from "@/context/project-context";
+import { useRbac } from "@/context/rbac-context";
 import { canOpenTab } from "@/lib/workspace/nav";
 import { useWorkspaceLocale, useWorkspaceLocaleReady } from "@/lib/settings/use_workspace_locale";
 
@@ -46,7 +34,9 @@ function ScreenArea({ tab, Screen }) {
 
   if (!loading && projects.length === 0) return <NoProjects />;
   // A first visit also waits for the role: until it exists, the app's own routes answer 403.
-  if (loading || !project || !localeReady || accessLoading) return <LoadingArea label="Loading project" />;
+  if (loading || !project || accessLoading) return <LoadingArea label="Loading project" />;
+  // The Overview lays out at zero and waits for the settings itself.
+  if (!localeReady && tab !== DEFAULT_TAB) return <LoadingArea label="Loading project" />;
 
   // Advisory UI gate, for menu, Settings and Later tabs alike: a tab the role doesn't carry shows this instead.
   if (!hasGrant || !canOpenTab(tab, can)) {
@@ -80,46 +70,8 @@ function ScreenArea({ tab, Screen }) {
   );
 }
 
-function WorkspaceContent() {
-  // The active tab lives in the URL (path) so a refresh keeps the user in place.
-  const { tab, setTab } = useWorkspaceUrl();
-  const Screen = getScreen(tab);
-
-  return (
-    <div className="flex-col h-[100dvh] w-full bg-background text-foreground font-sans overflow-hidden selection:bg-surface-strong flex">
-      <SidebarProvider
-        className="flex-col !flex h-full min-w-0"
-        style={{ flexDirection: "column" }}
-      >
-        <Topbar />
-        <div className="flex flex-1 overflow-hidden relative">
-          <ProjectSidebar activeTab={tab} onTabChange={setTab} />
-          <SidebarInset className="flex-1 flex flex-col h-full bg-transparent overflow-hidden relative border-none">
-            <div className="absolute top-0 right-0 w-[500px] h-[300px] bg-white/[0.02] blur-[120px] pointer-events-none rounded-full"></div>
-            <main className="flex-1 overflow-y-auto p-4 md:p-8 relative z-10 w-full min-w-0">
-              <ScreenArea tab={tab} Screen={Screen} />
-            </main>
-          </SidebarInset>
-        </div>
-      </SidebarProvider>
-    </div>
-  );
-}
-
+// Only the screen: the topbar, sidebar and providers live in the layout, so changing tabs never reloads them.
 export default function ProjectWorkspacePage() {
-  // useSearchParams / useParams (via useWorkspaceUrl, used by ProjectProvider)
-  // need a Suspense boundary.
-  return (
-    <Suspense
-      fallback={
-        <div className="flex h-[100dvh] w-full items-center justify-center bg-background" />
-      }
-    >
-      <ProjectProvider>
-        <RbacProvider>
-          <WorkspaceContent />
-        </RbacProvider>
-      </ProjectProvider>
-    </Suspense>
-  );
+  const { tab } = useWorkspaceUrl();
+  return <ScreenArea tab={tab} Screen={getScreen(tab)} />;
 }

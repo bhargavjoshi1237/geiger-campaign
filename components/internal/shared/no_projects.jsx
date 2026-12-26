@@ -2,11 +2,11 @@
 
 import React, { useEffect, useState } from "react";
 import { FolderPlus, Loader2, LogIn, RefreshCw, TriangleAlert } from "lucide-react";
+import { toast } from "sonner";
 import { Button, Card, Field, Input, LoadingArea } from "@geiger/ui";
 import { useProject } from "@/context/project-context";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
 import { getUser } from "@/lib/supabase/user";
-import { useCreateProject } from "../topbar/create_project_dialog";
 
 // Sign-in and organizations belong to geiger-dash at the domain root, so these are plain links, not next/link.
 const LOGIN_HREF = `/login?next=${encodeURIComponent(`${process.env.NEXT_PUBLIC_BASE_PATH || ""}/project`)}`;
@@ -23,6 +23,32 @@ function Panel({ icon: Icon, title, children }) {
       </Card>
     </div>
   );
+}
+
+// Name field + submit state for the first project.
+function useCreateProject() {
+  const { createProject } = useProject();
+  const [name, setName] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const submit = async () => {
+    if (saving) return;
+    if (!name.trim()) {
+      toast.error("Give your project a name.");
+      return;
+    }
+    setSaving(true);
+    const { project, error } = await createProject(name);
+    setSaving(false);
+    if (!project) {
+      toast.error(error || "Couldn't create the project.");
+      return;
+    }
+    toast.success(`Created "${project.name}".`);
+    setName("");
+  };
+
+  return { name, setName, saving, submit };
 }
 
 function CreateFirstProject() {

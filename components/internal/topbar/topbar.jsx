@@ -10,7 +10,6 @@ import { canOpenTab, visibleLater, visibleNav } from "@/lib/workspace/nav";
 import { MIN_SEARCH_LENGTH, cleanSearchTerm, searchRecords } from "@/lib/workspace/search";
 import { NotificationsDropdown } from "./dialogue/notifications_dropdown";
 import { ProfileDropdown } from "./dialogue/profile_dropdown";
-import { ProjectSwitcher } from "./project_switcher";
 import { SupabaseActivityLine } from "./supabase_activity_line";
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
@@ -66,21 +65,6 @@ function useRecordResults(term) {
   }, [searching, found, projectId, openRecordInTab]);
 }
 
-// The product name, with the project switcher beside it; below md the switcher sits in the sidebar instead.
-function TopbarLabel() {
-  return (
-    <span className="flex items-center gap-1.5">
-      Campaign
-      <span className="hidden items-center gap-1 md:flex">
-        <span className="font-normal text-text-tertiary" aria-hidden="true">
-          /
-        </span>
-        <ProjectSwitcher />
-      </span>
-    </span>
-  );
-}
-
 // Suite topbar from @geiger/ui, wired with this product's name + data-bound slots.
 export function Topbar() {
   const { can } = useRbac();
@@ -113,12 +97,12 @@ export function Topbar() {
   return (
     <div className="contents" onChange={handleChange}>
       <SuiteTopbar
-        label={<TopbarLabel />}
+        label="Campaign"
         logoSrc={`${BASE_PATH}/logo1.svg`}
         homeHref={BASE_PATH || "/"}
         helpHref={HELP_HREF}
         showHelp={!isPlaygroundActive()}
-        searchPlaceholder="Search..."
+        searchPlaceholder="Search Campaign…"
         searchNav={nav}
         searchItems={searchItems}
         onSearchSelect={(item) => setTab(item.title)}

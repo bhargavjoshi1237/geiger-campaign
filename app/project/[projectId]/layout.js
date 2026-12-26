@@ -6,8 +6,10 @@
 // workspace shell and the CDN serves it on every project URL. The project, the
 // session and every screen's data resolve client-side, after the shell has painted.
 
+import ProjectWorkspaceLayout from "./workspace_layout";
+
 export const dynamic = "force-static";
 
 export default function ProjectSegmentLayout({ children }) {
-  return children;
+  return <ProjectWorkspaceLayout>{children}</ProjectWorkspaceLayout>;
 }

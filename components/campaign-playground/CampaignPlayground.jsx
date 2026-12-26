@@ -44,7 +44,7 @@ function ScreenArea({ tab, Screen }) {
   return Screen ? <Screen /> : <ComingSoonScreen title={tab} />;
 }
 
-// The project route's shell (app/project/[projectId]/[[...rest]]/page.js): same topbar, sidebar and screen registry.
+// The project route's shell (app/project/[projectId]/workspace_layout.jsx): same topbar, sidebar and screen registry.
 function PlaygroundWorkspace() {
   const { tab, setTab } = useWorkspaceUrl();
   const Screen = getScreen(tab);

@@ -15,7 +15,6 @@ import {
 } from "@geiger/ui";
 import { PanelLeft } from "lucide-react";
 import { SidebarOption } from "../sidebar_option";
-import { ProjectSwitcher } from "../../topbar/project_switcher";
 import { LaterGroup } from "./later_group";
 import { useRbac } from "@/context/rbac-context";
 import { visibleLater, visibleNav } from "@/lib/workspace/nav";
@@ -32,7 +31,7 @@ function MobileSidebarHeader() {
 
   return (
     <SidebarHeader className="p-0 border-b border-sidebar-border">
-      <div className="flex items-center justify-between gap-2 px-4 h-14">
+      <div className="flex items-center justify-between px-4 h-14">
         <div className="flex min-w-0 items-center gap-2">
           <div className="w-8 h-8 rounded flex items-center justify-center shrink-0">
             <img
@@ -50,7 +49,6 @@ function MobileSidebarHeader() {
             Campaign
           </span>
         </div>
-        <ProjectSwitcher />
       </div>
     </SidebarHeader>
   );
